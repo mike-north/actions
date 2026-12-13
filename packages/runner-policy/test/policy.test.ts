@@ -13,7 +13,8 @@ test('self-hosted labels classify as self-hosted', () => {
 
 test('a configured self-hosted group classifies as self-hosted', () => {
   assert.deepEqual(classify({ group: 'Fleet' }, { selfHostedGroups: ['fleet'] }), { class: 'self-hosted', unknownLabels: [] });
-  assert.equal(classify({ group: '${{ matrix.group }}', labels: 'self-hosted' }, { selfHostedGroups: ['${{ matrix.group }}'] }).class, 'unknown');
+  assert.deepEqual(classify({ group: '${{ matrix.group }}', labels: ['self-hosted', 'custom'] }, { selfHostedGroups: ['${{ matrix.group }}'] }), { class: 'self-hosted', unknownLabels: ['custom'] });
+  assert.equal(classify({ group: '${{ matrix.group }}', labels: 'ubuntu-latest' }, { selfHostedGroups: ['${{ matrix.group }}'] }).class, 'unknown');
 });
 
 test('only recognized hosted labels classify as github-hosted', () => {

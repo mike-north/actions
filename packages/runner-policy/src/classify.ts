@@ -18,7 +18,7 @@ export function classify(runsOn: unknown, options: ClassifyOptions = {}): Classi
     const mapping = runsOn as Record<string, unknown>;
     if (Object.keys(mapping).some(key => key !== 'group' && key !== 'labels')) return { class: 'unknown' };
     if ('group' in mapping) {
-      if (typeof mapping.group !== 'string' || !mapping.group.trim() || mapping.group.includes('${{')) return { class: 'unknown' };
+      if (typeof mapping.group !== 'string' || !mapping.group.trim()) return { class: 'unknown' };
       group = mapping.group;
     }
     labels = 'labels' in mapping ? mapping.labels : [];
@@ -29,7 +29,7 @@ export function classify(runsOn: unknown, options: ClassifyOptions = {}): Classi
   }
   const normalized = (values as string[]).map(label => label.toLowerCase());
   const inList = (value: string, list: readonly string[]) => list.some(item => item.toLowerCase() === value);
-  if (normalized.includes('self-hosted') || (group !== undefined && inList(group.toLowerCase(), options.selfHostedGroups ?? []))) {
+  if (normalized.includes('self-hosted') || (group !== undefined && !group.includes('${{') && inList(group.toLowerCase(), options.selfHostedGroups ?? []))) {
     const known = options.knownLabels ?? ['self-hosted', 'pod-host', 'mthr-ci'];
     return { class: 'self-hosted', unknownLabels: (values as string[]).filter(label => !inList(label.toLowerCase(), known)) };
   }
