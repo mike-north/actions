@@ -18,7 +18,7 @@ export function classify(runsOn: unknown, options: ClassifyOptions = {}): Classi
     const mapping = runsOn as Record<string, unknown>;
     if (Object.keys(mapping).some(key => key !== 'group' && key !== 'labels')) return { class: 'unknown' };
     if ('group' in mapping) {
-      if (typeof mapping.group !== 'string' || !mapping.group.trim()) return { class: 'unknown' };
+      if (typeof mapping.group !== 'string' || !mapping.group.trim() || mapping.group.includes('${{')) return { class: 'unknown' };
       group = mapping.group;
     }
     labels = 'labels' in mapping ? mapping.labels : [];

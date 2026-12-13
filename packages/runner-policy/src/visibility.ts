@@ -8,7 +8,11 @@ export function isPrivateLike(visibility: Visibility): boolean {
 function readVisibility(value: unknown): Visibility | undefined {
   if (value === null || typeof value !== 'object') return undefined;
   const record = value as Record<string, unknown>;
-  if (record.visibility === 'public' || record.visibility === 'private' || record.visibility === 'internal') return record.visibility;
+  if (record.visibility != null) {
+    if (record.visibility !== 'public' && record.visibility !== 'private' && record.visibility !== 'internal') return undefined;
+    if (typeof record.private === 'boolean' && record.private !== (record.visibility !== 'public')) return undefined;
+    return record.visibility;
+  }
   if (typeof record.private === 'boolean') return record.private ? 'private' : 'public';
   return undefined;
 }

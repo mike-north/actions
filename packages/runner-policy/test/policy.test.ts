@@ -13,6 +13,7 @@ test('self-hosted labels classify as self-hosted', () => {
 
 test('a configured self-hosted group classifies as self-hosted', () => {
   assert.deepEqual(classify({ group: 'Fleet' }, { selfHostedGroups: ['fleet'] }), { class: 'self-hosted', unknownLabels: [] });
+  assert.equal(classify({ group: '${{ matrix.group }}', labels: 'self-hosted' }, { selfHostedGroups: ['${{ matrix.group }}'] }).class, 'unknown');
 });
 
 test('only recognized hosted labels classify as github-hosted', () => {
@@ -21,7 +22,7 @@ test('only recognized hosted labels classify as github-hosted', () => {
 });
 
 test('custom labels, unknown groups, and malformed values are unknown', () => {
-  for (const value of ['playwright', 'pod-host', '', [], null, 1, ['ubuntu-latest', 1], ['self-hosted', null], {}, { group: 'other', labels: 'ubuntu-latest' }, { group: 1 }, { labels: null }, { labels: 'self-hosted', extra: true }, 'ubuntu-${{ matrix.v }}']) {
+  for (const value of ['playwright', 'pod-host', '', [], null, 1, ['ubuntu-latest', 'custom-label'], ['ubuntu-latest', 1], ['self-hosted', null], {}, { group: 'other', labels: 'ubuntu-latest' }, { group: 1 }, { labels: null }, { labels: 'self-hosted', extra: true }, 'ubuntu-${{ matrix.v }}']) {
     assert.equal(classify(value).class, 'unknown', JSON.stringify(value));
   }
   assert.equal(classify('ubuntu-${{ matrix.v }}', { hostedLabels: ['ubuntu-${{ matrix.v }}'] }).class, 'unknown');
@@ -36,21 +37,36 @@ test('class allowance fails closed', () => {
 });
 
 test('mode overrides event and skips the fetcher', async () => {
-  const fetcher = () => { throw new Error('must not fetch'); };
+  let calls = 0;
+  const fetcher = async () => { calls++; throw new Error('must not fetch'); };
   assert.deepEqual(await resolveVisibility({ repository: { visibility: 'private' } }, fetcher, { mode: 'public' }), { visibility: 'public', source: 'mode' });
   await assert.rejects(resolveVisibility({}, fetcher, { mode: 'internal' }), /mode/);
+  assert.equal(calls, 0);
 });
 
 test('event visibility then private boolean take precedence over the API', async () => {
-  const fetcher = () => { throw new Error('must not fetch'); };
-  assert.deepEqual(await resolveVisibility({ repository: { visibility: 'internal', private: false } }, fetcher, { mode: 'auto' }), { visibility: 'internal', source: 'event' });
-  assert.deepEqual(await resolveVisibility({ repository: { visibility: 'bad', private: false } }, fetcher, { mode: '' }), { visibility: 'public', source: 'event' });
+  let calls = 0;
+  const fetcher = async () => { calls++; throw new Error('must not fetch'); };
+  assert.deepEqual(await resolveVisibility({ repository: { visibility: 'internal', private: true } }, fetcher, { mode: 'auto' }), { visibility: 'internal', source: 'event' });
+  assert.deepEqual(await resolveVisibility({ repository: { visibility: null, private: false } }, fetcher, { mode: '' }), { visibility: 'public', source: 'event' });
   assert.deepEqual(await resolveVisibility({ repository: { private: true } }, fetcher), { visibility: 'private', source: 'event' });
+  assert.equal(calls, 0);
 });
 
 test('API visibility and private boolean are fallback sources', async () => {
-  assert.deepEqual(await resolveVisibility({}, async () => ({ visibility: 'private', private: false })), { visibility: 'private', source: 'api' });
+  assert.deepEqual(await resolveVisibility({}, async () => ({ visibility: 'private', private: true })), { visibility: 'private', source: 'api' });
   assert.deepEqual(await resolveVisibility({}, async () => ({ private: false })), { visibility: 'public', source: 'api' });
+});
+
+test('invalid or contradictory visibility falls back to the API or fails closed', async () => {
+  for (const repository of [
+    { visibility: 'bad', private: false }, { visibility: 123, private: true },
+    { visibility: 'public', private: true }, { visibility: 'private', private: false },
+    { visibility: 'internal', private: false },
+  ]) {
+    assert.deepEqual(await resolveVisibility({ repository }, async () => ({ visibility: 'public' })), { visibility: 'public', source: 'api' });
+    await assert.rejects(resolveVisibility({}, async () => repository), /set the `mode` input/);
+  }
 });
 
 test('missing, invalid, and failed API results require mode and preserve errors', async () => {
