@@ -1,0 +1,12 @@
+{
+  "name": "@mike-north/runner-policy",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "main": "build/src/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json && node --test build/test/index.test.js"
+  }
+}
