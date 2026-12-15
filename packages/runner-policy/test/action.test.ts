@@ -19,7 +19,7 @@ interface Options {
   head?: string;
   listing?: { name: string; type: string }[];
   workflow?: string;
-  respond?: (url: URL) => Response | undefined;
+  respond?: (url: URL) => Response | undefined | Promise<Response | undefined>;
 }
 
 // Like GitHub, returns the bare SHA only for the SHA media type; otherwise a commit too large to read.
@@ -48,7 +48,7 @@ function fixture(options: Options = {}) {
     calls.push({ url, accept: headers.get('accept') });
     assert.equal(url.origin, 'https://api.example.test');
     assert.equal(headers.get('authorization'), `Bearer ${token}`);
-    const response = options.respond?.(url);
+    const response = await options.respond?.(url);
     if (response) return response;
     if (url.pathname.endsWith('/owner/repo')) return Response.json({ default_branch: 'main' });
     if (url.pathname.includes('/commits/heads/')) return shaResponse(defaultSha, init);
@@ -186,6 +186,23 @@ test('a stale event default branch uses the live branch policy', async () => {
   assert.equal(await f.execute(), 1);
   assert.ok(f.calls.some(call => call.url.pathname.endsWith('/commits/heads/trunk')));
   assert.deepEqual(f.refs, [defaultSha, sha]);
+});
+
+test('default branch falls back to the event only when metadata fails', async () => {
+  for (const [metadata, branch, commitReadable, expected] of [
+    [new Response(null, { status: 503 }), 'main', true, 0],
+    [new Response(null, { status: 503 }), 'stale', false, 1],
+    [new Response(null, { status: 503 }), '../invalid', true, 1],
+    [Response.json({ default_branch: '../invalid' }), 'main', true, 1],
+  ] as const) {
+    const f = fixture({ env: { GITHUB_EVENT_NAME: 'push' },
+      event: { repository: { visibility: 'public', default_branch: branch } },
+      respond: url => url.pathname.endsWith('/owner/repo') ? metadata
+        : url.pathname.includes('/commits/heads/') && !commitReadable ? missing() : undefined });
+    assert.equal(await f.execute(), expected);
+    if (expected) assert.deepEqual(f.refs, []);
+    else assert.deepEqual(f.refs, [defaultSha, sha]);
+  }
 });
 
 test('missing PR base SHA fails closed even when the default branch is known', async () => {
@@ -345,6 +362,27 @@ test('workflow listing only includes direct YAML files and reads symlinks as raw
   const reads = f.calls.filter(call => call.url.pathname.includes('/workflows/'));
   assert.deepEqual(reads.map(call => call.url.pathname.split('/').at(-1)), ['other.yml', 'test.yaml']);
   assert.ok(reads.every(call => call.accept === 'application/vnd.github.raw+json' && call.url.searchParams.get('ref') === sha));
+});
+
+test('listed workflow reads overlap within the transport limit and happen once', async () => {
+  let active = 0;
+  let peak = 0;
+  const f = fixture({
+    listing: Array.from({ length: 9 }, (_, i) => ({ name: `${i}.yml`, type: 'file' })),
+    respond: async url => {
+      if (!url.pathname.includes('/workflows/')) return undefined;
+      active++;
+      peak = Math.max(peak, active);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      active--;
+      return new Response(workflow);
+    },
+  });
+  assert.equal(await f.execute(), 0);
+  assert.equal(peak, 4);
+  const reads = f.calls.filter(call => call.url.pathname.includes('/workflows/'));
+  assert.equal(reads.length, 9);
+  assert.equal(new Set(reads.map(call => call.url.pathname)).size, 9);
 });
 
 test('workflow listing cap fails before reading files', async () => {

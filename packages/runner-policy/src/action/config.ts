@@ -77,7 +77,8 @@ async function baseRef({ eventName, event }: Inputs, github: Repository): Promis
     sha = isRecord(event.merge_group) ? event.merge_group.base_sha : undefined;
   } else {
     const validBranch = (branch: unknown): branch is string => typeof branch === 'string' && validRef(branch);
-    const branch = (await github.getMetadata()).default_branch;
+    const metadata = await github.getMetadata().catch(() => undefined);
+    const branch = metadata ? metadata.default_branch : isRecord(event.repository) ? event.repository.default_branch : undefined;
     if (!validBranch(branch)) throw new Error('Unable to determine the default branch for runner-policy config');
     return github.resolvePolicyCommit(`heads/${encodeURIComponent(branch)}`);
   }

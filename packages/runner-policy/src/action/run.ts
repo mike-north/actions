@@ -29,10 +29,13 @@ export async function run(deps: Dependencies): Promise<number> {
 
     const config = await loadConfig(inputs, github, log);
     const entryFiles = await github.listWorkflows();
+    const workflows = new Map(await Promise.all(entryFiles.map(async file =>
+      [file, await github.readWorkflow(file).catch(() => undefined)] as const
+    )));
     const result = await lint({
       visibility: visibility.visibility,
       entryFiles,
-      readFile: github.readWorkflow,
+      readFile: file => workflows.has(file) ? Promise.resolve(workflows.get(file)) : github.readWorkflow(file),
       readRemote: github.reader,
       classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels },
       allowUnresolved: config.allowUnresolved,

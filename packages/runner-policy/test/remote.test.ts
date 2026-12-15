@@ -573,3 +573,17 @@ test('finite possibilities survive a string input of a called workflow', async (
     assert.deepEqual(result.violations.map(f => f.reason), reason ? [reason] : [], choices);
   }
 });
+
+test('queued requests get their full timeout after acquiring a slot', async () => {
+  let started = 0;
+  const reader = createGitHubReader({ timeoutMs: 50, fetch: async () => {
+    started++;
+    if (started <= 4) await new Promise(() => {});
+    return new Response('ok');
+  } });
+  const requests = Array.from({ length: 5 }, (_, i) => reader({ owner: 'a', repo: 'b', path: `.github/workflows/${i}.yml`, ref: sha }));
+  const results = await Promise.all(requests);
+  assert.deepEqual(results.slice(0, 4).map(result => result.status), Array(4).fill('unavailable'));
+  assert.equal(results[4]?.status, 'found');
+  assert.equal(started, 5);
+});

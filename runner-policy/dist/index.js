@@ -8771,7 +8771,8 @@ async function baseRef({ eventName, event }, github) {
     sha = isRecord(event.merge_group) ? event.merge_group.base_sha : void 0;
   } else {
     const validBranch = (branch2) => typeof branch2 === "string" && validRef(branch2);
-    const branch = (await github.getMetadata()).default_branch;
+    const metadata = await github.getMetadata().catch(() => void 0);
+    const branch = metadata ? metadata.default_branch : isRecord(event.repository) ? event.repository.default_branch : void 0;
     if (!validBranch(branch)) throw new Error("Unable to determine the default branch for runner-policy config");
     return github.resolvePolicyCommit(`heads/${encodeURIComponent(branch)}`);
   }
@@ -9104,10 +9105,13 @@ async function run(deps) {
     if (!runtime.allowed) log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
     const config = await loadConfig(inputs, github, log);
     const entryFiles = await github.listWorkflows();
+    const workflows = new Map(await Promise.all(entryFiles.map(
+      async (file) => [file, await github.readWorkflow(file).catch(() => void 0)]
+    )));
     const result = await lint({
       visibility: visibility.visibility,
       entryFiles,
-      readFile: github.readWorkflow,
+      readFile: (file) => workflows.has(file) ? Promise.resolve(workflows.get(file)) : github.readWorkflow(file),
       readRemote: github.reader,
       classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels },
       allowUnresolved: config.allowUnresolved,

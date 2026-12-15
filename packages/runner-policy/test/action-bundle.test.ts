@@ -65,8 +65,8 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
       response.writeHead(404).end();
     }
   });
-  server.listen(0, '127.0.0.1');
   try {
+    server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const address = server.address();
     assert.ok(address && typeof address !== 'string');
@@ -128,7 +128,10 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
       assert.ok(repoRequests.every(request => request.auth === `Bearer ${token}`));
     }
   } finally {
-    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-    await rm(directory, { recursive: true, force: true });
+    try {
+      if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
 });
