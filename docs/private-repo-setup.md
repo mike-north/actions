@@ -29,9 +29,9 @@ runner for each job, so there is nothing to register by hand.
 Jobs ask for a runner with the labels `[self-hosted, pod-host]`. A job that asks for a label
 no host has will wait in the queue and never start.
 
-The gate workflow in step 3 needs GitHub Actions runner 2.336.0 or newer, and the separate
-check there needs 2.327.1 or newer. The version is in the first lines of any job's log, under
-"Set up job". Upgrade an older runner first.
+Keep the runner software up to date, because GitHub stops accepting old versions. The gate
+workflow in step 3 also needs version 2.336.0 or newer. The version is in the first lines of
+any job's log, under "Set up job".
 
 Your hosts run whatever code a pull request contains, so this setup is for repos where you
 trust everyone who can open one. In Settings > Actions > General, leave
@@ -41,8 +41,7 @@ trust everyone who can open one. In Settings > Actions > General, leave
 
 This way works when the repo has the same owner as `mike-north/actions`, because GitHub lets
 a shared workflow use your self-hosted runners only then. For any other owner, use the
-[separate check](#the-separate-check) instead. Use that too if your runner is older than
-2.336.0.
+[separate check](#the-separate-check) instead.
 
 Create `.github/workflows/ci.yml` from the example below, and replace four things:
 
@@ -225,10 +224,10 @@ the default branch. Merge the exception first. Then merge or rebase the base bra
 the pull request that needs it, and wait for the new check. Re-running the old check is not
 enough. An exception never excuses a job that certainly uses the wrong runner.
 
-An excepted job is no longer protected: the check passes with a warning, whatever runner the
-job ends up with. If the runner comes from a repository variable, someone can set it to a
-GitHub-hosted label later and the check will still pass. Use an exception only when you know
-every value it can have and who can change it.
+An exception turns the "unresolved" failure into a warning, so a runner the check cannot work
+out is no longer checked. If the runner comes from a repository variable, someone can set it
+to a GitHub-hosted label later and the check will still pass. Use an exception only when you
+know every value it can have and who can change it.
 
 ### Workflows in another private repo
 
@@ -275,15 +274,16 @@ outside contributors could otherwise run code on your hosts. Do these in order:
      until the list is empty:
 
      ```sh
-     gh run list --limit 1000 --json databaseId,status \
-       --jq '.[] | select(.status != "completed")'
+     gh api --paginate 'repos/{owner}/{repo}/actions/runs?per_page=100' \
+       --jq '.workflow_runs[] | select(.status != "completed") | .id'
      ```
 
    - Then delete every run whose log or artifacts hold something private with
      `gh run delete <id>`, and all caches with `gh cache delete --all`.
 4. Delete the repo's secrets for reading other private repos, and revoke any of those tokens
-   that nothing else uses. Remove the repo from the runner GitHub App. In Settings > Actions >
-   Runners, check that no self-hosted runner is available to the repo.
+   that nothing else uses. Jobs that used them fail until step 7. Remove the repo from the
+   runner GitHub App. In Settings > Actions > Runners, check that no self-hosted runner is
+   listed, and remove any that is.
 5. Change the repo's visibility to public.
 6. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
@@ -294,6 +294,9 @@ outside contributors could otherwise run code on your hosts. Do these in order:
      use GitHub-hosted runners.
    - Replace any action or reusable workflow that lives in a private repo, including ones used
      inside the reusable workflows you keep. A public repo cannot use them.
+   - If a job reads anything else private, such as checking out another private repo, remove
+     that or give it its own read-only token. Outside pull requests get no secrets, so a job
+     they need to pass cannot depend on one.
    - If you gave the check a `token`, remove it.
    - Keep the names of required checks. If one has to change, update the ruleset to match.
    - If you use the gate workflow, pass it the same label:
