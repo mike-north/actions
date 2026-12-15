@@ -39,6 +39,7 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
       const headers: Record<string, string> = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
       if (options.token) headers.Authorization = `Bearer ${options.token}`;
       const response = await fetcher(url, { headers, redirect: 'manual', signal });
+      if (signal.aborted) { await cancel(response.body, signal); return { status: 'unavailable' }; }
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         await cancel(response.body, signal);
@@ -59,15 +60,19 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
         return { status: 'too-large' };
       }
       const reader = response.body.getReader();
+      const abortReader = () => { void reader.cancel().catch(() => {}); };
+      signal.addEventListener('abort', abortReader, { once: true });
       const chunks: Uint8Array[] = [];
       let size = 0;
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > 2000000) { reader.releaseLock(); await cancel(response.body, signal); return { status: 'too-large' }; }
-        chunks.push(value);
-      }
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 2000000) { reader.releaseLock(); await cancel(response.body, signal); return { status: 'too-large' }; }
+          chunks.push(value);
+        }
+      } finally { signal.removeEventListener('abort', abortReader); }
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }

@@ -98,6 +98,41 @@ test('reader bounds response body and timeout', async () => {
   assert.equal((await slow(request)).status, 'unavailable');
 });
 
+test('timed out body readers are cancelled before a waiting request starts', async () => {
+  let started = 0, cancelled = 0, reusedTooSoon = false;
+  const reader = createGitHubReader({ timeoutMs: 20, fetch: async () => {
+    started++;
+    if (started > 4 && cancelled < started - 4) reusedTooSoon = true;
+    return new Response(new ReadableStream({ pull: () => new Promise(() => {}), cancel: () => { cancelled++; } }));
+  } });
+  const results = await Promise.all(Array.from({ length: 5 }, () => reader({ owner: 'a', repo: 'b', path: 'x', ref: sha })));
+  assert.ok(results.every(result => result.status === 'unavailable'));
+  assert.equal(started, 5);
+  assert.equal(cancelled, 5);
+  assert.equal(reusedTooSoon, false);
+});
+
+test('partially interpolated runner prefixes survive matrices and reusable inputs', async () => {
+  const expression = '${{ vars.SUFFIX }}';
+  for (const [label, visibility, expected, hostedLabels] of [
+    [`self-hosted${expression}`, 'public', 'runner', []],
+    [`ubuntu${expression}`, 'public', 'unresolved-runner', []],
+    [`custom${expression}`, 'public', 'unresolved-runner', ['custom-runner']],
+    [`self-hosted${expression}`, 'private', 'unresolved-runner', []],
+  ] as const) {
+    for (const source of ['direct', 'matrix', 'input'] as const) {
+      const runner = source === 'direct' ? `"${label}"` : source === 'matrix' ? '"${{ matrix.runner }}"' : '"${{ inputs.runner }}"';
+      const job = source === 'matrix' ? `strategy: {matrix: {runner: ["${label}"]}}\n    runs-on: ${runner}` : `runs-on: ${runner}`;
+      const callee = `on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  test:\n    ${job}\n`;
+      const mainText = source === 'input' ? `${entry()}    with: {runner: "${label}"}\n` : `on: push\njobs:\n  call:\n    ${job}\n`;
+      const result = await lint({ visibility, entryFiles: [main], readFile: async () => mainText, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off', classifyOptions: { hostedLabels } });
+      const findings = expected === 'runner' ? result.violations : result.warnings;
+      assert.ok(findings.some(f => f.reason === expected), `${source}: ${label} in ${visibility}`);
+      if (expected === 'runner') assert.ok(!result.warnings.some(f => f.reason === 'unresolved-runner'));
+    }
+  }
+});
+
 test('unresolved runner collections can be excused without excusing literal unknown labels', async () => {
   for (const runner of ['["${{ vars.RUNNER }}"]', '[ubuntu-latest, "${{ vars.X }}"]', '{group: "${{ vars.GROUP }}", labels: [ubuntu-latest]}']) {
     const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on: push\njobs:\n  call: {runs-on: ${runner}}\n`, allowUnresolved: ['main.yml:call'] });

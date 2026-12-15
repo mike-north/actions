@@ -63,6 +63,11 @@ function safeJson(value: unknown): boolean {
 
 // A sentinel is necessary: null is a valid expression value.
 export const unresolved = Symbol('unresolved');
+const partialKey = Symbol('partial');
+export type PartialString = { [partialKey]: string };
+export const isPartial = (value: unknown): value is PartialString => value !== null && typeof value === 'object' && partialKey in value;
+export const partialPrefix = (value: PartialString): string => value[partialKey];
+const partial = (prefix: string): PartialString => ({ [partialKey]: prefix });
 type Scope = { inputs: unknown; matrix: unknown };
 
 function numericLiteral(token: string): unknown {
@@ -102,7 +107,7 @@ export function expression(source: string, scope: Scope, charge: (amount: number
   const peek = () => parts[pos];
   const take = (s: string) => peek() === s ? (pos++, true) : false;
   const property = (value: unknown, key: unknown): unknown => {
-    if (value === unresolved || typeof key !== 'string' && typeof key !== 'number') return unresolved;
+    if (value === unresolved || isPartial(value) || typeof key !== 'string' && typeof key !== 'number') return unresolved;
     if (value === null || typeof value !== 'object') return null;
     if (Array.isArray(value)) {
       if (typeof key !== 'number' || !Number.isInteger(key) || key < 0 || key >= value.length) return unresolved;
@@ -160,8 +165,8 @@ export function expression(source: string, scope: Scope, charge: (amount: number
   const unary = (evaluate: boolean): unknown => { let negated = false; while (take('!')) negated = true; const value = primary(evaluate); return negated ? unresolved : value; };
   const relational = (evaluate: boolean): unknown => { let v = unary(evaluate); while (['<', '>', '<=', '>='].includes(peek() ?? '')) { pos++; unary(evaluate); v = unresolved; } return v; };
   const equality = (evaluate: boolean): unknown => { let v = relational(evaluate); while (peek() === '==' || peek() === '!=') { const op = parts[pos++]; const rhs = relational(evaluate); v = op !== '==' ? unresolved : typeof v === 'string' && typeof rhs === 'string' ? v.toLowerCase() === rhs.toLowerCase() : v === null && rhs === null ? true : (typeof v === 'boolean' || typeof v === 'number') && typeof v === typeof rhs ? v === rhs : unresolved; } return v; };
-  const and = (evaluate: boolean): unknown => { let v = equality(evaluate); while (take('&&')) { const selected = evaluate && v !== unresolved && truthy(v); const rhs = equality(selected); if (selected) v = rhs; } return v; };
-  const or = (evaluate: boolean): unknown => { let v = and(evaluate); while (take('||')) { const selected = evaluate && v !== unresolved && !truthy(v); const rhs = and(selected); if (selected) v = rhs; } return v; };
+  const and = (evaluate: boolean): unknown => { let v = equality(evaluate); while (take('&&')) { if (isPartial(v)) v = unresolved; const selected = evaluate && v !== unresolved && truthy(v); const rhs = equality(selected); if (selected) v = rhs; } return v; };
+  const or = (evaluate: boolean): unknown => { let v = and(evaluate); while (take('||')) { if (isPartial(v)) v = unresolved; const selected = evaluate && v !== unresolved && !truthy(v); const rhs = and(selected); if (selected) v = rhs; } return v; };
   const result = or(true);
   return invalid || pos !== parts.length ? unresolved : result;
 }
@@ -185,7 +190,7 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
           quoted = !quoted;
         } else if (!quoted && value[end] === '}' && value[end + 1] === '}') break;
       }
-      if (end >= value.length) return preserve ? value : unresolved;
+      if (end >= value.length) return preserve ? value : start && !matches.length ? partial(value.slice(0, start)) : unresolved;
       matches.push({ start, end: end + 2, body: value.slice(start + 3, end) });
       cursor = end + 2;
     }
@@ -199,7 +204,13 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
     let previous = 0;
     for (const match of matches) {
       const part = expression(match.body, scope, charge);
-      if (part === unresolved || typeof part === 'object' && part !== null || typeof part === 'number' && (!Number.isFinite(part) || Math.abs(part) >= 1e15 || Object.is(part, -0))) return preserve ? value : unresolved;
+      if (part === unresolved || isPartial(part) || typeof part === 'object' && part !== null || typeof part === 'number' && (!Number.isFinite(part) || Math.abs(part) >= 1e15 || Object.is(part, -0))) {
+        if (preserve) return value;
+        const prefix = result + value.slice(previous, match.start) + (isPartial(part) ? partialPrefix(part) : '');
+        if (prefix.length > maxStringLength) return unresolved;
+        charge(prefix.length);
+        return partial(prefix);
+      }
       const literalLength = match.start - previous;
       const expanded = part === null ? '' : String(part);
       if (result.length + literalLength + expanded.length > maxStringLength) return unresolved;
@@ -222,5 +233,5 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
 }
 
 export function hasUnresolved(value: unknown): boolean {
-  return value === unresolved || Array.isArray(value) && value.some(hasUnresolved) || value !== null && typeof value === 'object' && Object.values(value).some(hasUnresolved);
+  return value === unresolved || isPartial(value) || Array.isArray(value) && value.some(hasUnresolved) || value !== null && typeof value === 'object' && Object.values(value).some(hasUnresolved);
 }

@@ -1,6 +1,6 @@
 import { LineCounter, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from './classify.js';
-import { asciiKey, resolve, unresolved } from './expressions.js';
+import { asciiKey, isPartial, partialPrefix, resolve, unresolved } from './expressions.js';
 import { expandMatrix, validMatrixStructure } from './matrix.js';
 import { validateYaml } from './yaml-validation.js';
 import { isCommit, validRequest } from './references.js';
@@ -24,39 +24,46 @@ export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const refKey = (ref: string) => isCommit(ref) ? ref.toLowerCase() : ref;
 const remoteKey = (remote: RemoteRequest) => `${remote.owner.toLowerCase()}/${remote.repo.toLowerCase()}/${remote.path}@${refKey(remote.ref)}`;
-const validInput = (value: unknown) => value === unresolved || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+const validInput = (value: unknown) => value === unresolved || isPartial(value) || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 function validRunner(value: unknown): boolean {
-  const scalar = (v: unknown) => v === unresolved || typeof v === 'string' && !!v.trim();
+  const scalar = (v: unknown) => v === unresolved || isPartial(v) || typeof v === 'string' && !!v.trim();
   const labels = (v: unknown) => scalar(v) || Array.isArray(v) && v.every(scalar);
   return labels(value) || record(value) && Object.keys(value).every(k => k === 'group' || k === 'labels') && (!Object.hasOwn(value, 'group') || scalar(value.group)) && (!Object.hasOwn(value, 'labels') || labels(value.labels));
 }
 function runnerValue(value: unknown): unknown {
   if (value === unresolved) return '${{ unresolved }}';
+  if (isPartial(value)) return `${partialPrefix(value)}\${{ unresolved }}`;
   if (Array.isArray(value)) return value.map(runnerValue);
   if (record(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, runnerValue(item)]));
   return value;
 }
 function hasUnresolved(value: unknown): boolean {
-  return value === unresolved || Array.isArray(value) && value.some(hasUnresolved) || record(value) && Object.values(value).some(hasUnresolved);
+  return value === unresolved || isPartial(value) || Array.isArray(value) && value.some(hasUnresolved) || record(value) && Object.values(value).some(hasUnresolved);
 }
 function couldBeAllowed(value: unknown, visibility: Visibility, options?: ClassifyOptions): boolean {
   if (value === unresolved) return true;
-  const mapping = record(value) ? value : undefined;
+  const mapping = record(value) && !isPartial(value) ? value : undefined;
   const labels = mapping ? mapping.labels : value;
   const values = labels === undefined ? [] : Array.isArray(labels) ? labels : [labels];
   if (visibility === 'public') {
-    return (!mapping || mapping.group === undefined || mapping.group === unresolved) &&
-      values.every(label => label === unresolved || classify(label, options).class === 'github-hosted');
+    return (!mapping || mapping.group === undefined || mapping.group === unresolved || isPartial(mapping.group) && !partialPrefix(mapping.group)) &&
+      values.every(label => {
+        if (label === unresolved) return true;
+        if (!isPartial(label)) return classify(label, options).class === 'github-hosted';
+        const prefix = partialPrefix(label).toLowerCase();
+        return ['ubuntu-', 'windows-', 'macos-', ...(options?.hostedLabels ?? []).map(item => item.toLowerCase())].some(hosted => hosted.startsWith(prefix) || prefix.startsWith(hosted));
+      });
   }
   if (visibility !== 'private' && visibility !== 'internal') return false;
-  if (values.includes(unresolved)) return true;
-  if (mapping?.group === unresolved && (options?.selfHostedGroups?.length ?? 0) > 0) return true;
-  const withoutUnknownGroup = mapping?.group === unresolved ? Object.fromEntries(Object.entries(mapping).filter(([key]) => key !== 'group')) : value;
+  if (values.some(label => label === unresolved || isPartial(label))) return true;
+  if ((mapping?.group === unresolved || isPartial(mapping?.group)) && (options?.selfHostedGroups?.length ?? 0) > 0) return true;
+  const withoutUnknownGroup = mapping?.group === unresolved || isPartial(mapping?.group) ? Object.fromEntries(Object.entries(mapping!).filter(([key]) => key !== 'group')) : value;
   return classify(withoutUnknownGroup, options).class === 'self-hosted';
 }
 function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   if (!dispatch && type !== 'string' && type !== 'number' && type !== 'boolean') return unresolved;
   if (type === 'string' || type === 'choice' || type === 'environment') {
+    if (isPartial(value)) return value;
     return typeof value === 'string' ? value : typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e15 && !Object.is(value, -0) ? String(value) : unresolved;
   }
   return (type === 'number' && typeof value === 'number' || type === 'boolean' && typeof value === 'boolean') ? value : unresolved;
@@ -261,7 +268,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       const expansion = expandMatrix(strategy.matrix, inputs, charge);
       if (expansion.status !== 'ok') { problem(file, workflow.lines.get(`${id}:strategy`) ?? line, jobChain, expansion.status === 'limit' ? 'Matrix expansion limit exceeded' : 'Invalid matrix declaration'); continue; }
       const rows = expansion.rows;
-      const providedRows = !hasRuns ? rows.map(matrix => raw.with === undefined ? {} : resolve(raw.with, { inputs, matrix }, false, charge)) : [];
+      const providedRows = !hasRuns ? rows.map(matrix => { const value = raw.with === undefined ? {} : resolve(raw.with, { inputs, matrix }, false, charge); return isPartial(value) ? unresolved : value; }) : [];
       const invalidInputs = providedRows.map(provided => provided !== unresolved && (!record(provided) || Object.keys(provided).some(key => !asciiKey(key)) || Object.values(provided).some(value => !validInput(value))));
       if (invalidInputs.some(Boolean)) problem(file, workflow.lines.get(`${id}:with`) ?? line, jobChain, 'Invalid reusable workflow inputs');
       for (const [rowIndex, matrix] of rows.entries()) {
