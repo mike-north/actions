@@ -9,10 +9,10 @@ does not stop other workflows from starting, and someone who can edit a workflow
 remove the check, so review changes under `.github/` before you merge them.
 
 It also has a gap. For inputs to a manual run, the check tries every value only when the type
-is `choice` or `boolean`. For any other type it looks only at the default, so it can pass while
-someone enters a value that picks a GitHub-hosted runner. Write the labels out, and do not let
-other inputs affect the runner. If people must choose, use a `choice` input in a workflow that
-only runs manually, with `runs-on: [self-hosted, "${{ inputs.runner }}"]`.
+is `choice` or `boolean`. For any other type it works only from the default, so it can pass
+while someone enters a value that picks a GitHub-hosted runner. Write the labels out, and do
+not let other inputs affect the runner. If people must choose, use a `choice` input in a
+workflow that only runs manually, with `runs-on: [self-hosted, "${{ inputs.runner }}"]`.
 
 ## 1. Set a spending limit
 
@@ -199,7 +199,7 @@ there.
 | Message | What to do |
 | --- | --- |
 | GitHub-hosted runner in a private repo | Move the job to your own runner, as described [above](#if-the-repo-already-has-ci). Use `[self-hosted, pod-host]` for a Linux job. |
-| runner is unknown | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. |
+| runner is unknown | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. If the message shows an expression, treat it like the next row. |
 | runs-on is unresolved | The runner depends on something the check cannot read, such as a repository variable. Write the labels out. If you cannot, see [Exceptions](#exceptions) for what that gives up. |
 | could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, see [below](#workflows-in-another-private-repo). |
 | could not be read (temporarily unavailable) | The read failed for now, for example because of an outage, a rate limit or a timeout. Wait, then run the job again. An exception does not cover this. |
@@ -267,12 +267,20 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    workflow's only trigger, delete the workflow or give it another trigger. Where Actions
    settings allow that event, outside pull requests can start those workflows without your
    approval. If a ruleset requires a check from one of them, update the ruleset first.
-2. Going public also publishes the logs and artifacts of past workflow runs, and lets
-   workflows from outside pull requests read Actions caches. In the Actions tab, delete any
-   run, artifact or cache that holds something private, and cancel any run still going.
-3. In Settings > Actions > General, disable Actions for the repo. Then run
-   `gh run list --limit 20` and check that every run says `completed`. If one does not, cancel
-   it with `gh run cancel <id>` and review its log and artifacts too.
+2. In Settings > Actions > General, disable Actions for the repo, so that nothing new starts.
+   The Actions tab disappears, so use the GitHub CLI for the next step.
+3. Going public also publishes the logs and artifacts of past workflow runs, and lets
+   workflows from outside pull requests read Actions caches.
+   - List the runs that have not finished, and cancel each with `gh run cancel <id>`. Repeat
+     until the list is empty:
+
+     ```sh
+     gh run list --limit 1000 --json databaseId,status \
+       --jq '.[] | select(.status != "completed")'
+     ```
+
+   - Then delete every run whose log or artifacts hold something private with
+     `gh run delete <id>`, and all caches with `gh cache delete --all`.
 4. Delete the repo's secrets for reading other private repos, and revoke any of those tokens
    that nothing else uses. Remove the repo from the runner GitHub App. In Settings > Actions >
    Runners, check that no self-hosted runner is available to the repo.
