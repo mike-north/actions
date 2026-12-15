@@ -53,6 +53,15 @@ test('expression language short circuits and fails closed', () => {
 });
 
 test('matrix include and exclude follow original combinations', () => {
+  assert.deepEqual(matrices({ fruit: ['apple', 'pear'], animal: ['cat', 'dog'], include: [
+    { color: 'green' }, { color: 'pink', animal: 'cat' }, { fruit: 'apple', shape: 'circle' }, { fruit: 'banana' }, { fruit: 'banana', animal: 'cat' },
+  ] }, {}), [
+    { fruit: 'apple', animal: 'cat', color: 'pink', shape: 'circle' },
+    { fruit: 'apple', animal: 'dog', color: 'green', shape: 'circle' },
+    { fruit: 'pear', animal: 'cat', color: 'pink' },
+    { fruit: 'pear', animal: 'dog', color: 'green' },
+    { fruit: 'banana' }, { fruit: 'banana', animal: 'cat' },
+  ]);
   assert.deepEqual(matrices({ fruit: ['apple', 'pear'], animal: ['cat', 'dog'], exclude: [{ animal: 'dog' }], include: [
     { color: 'green' }, { color: 'pink', animal: 'cat' }, { fruit: 'banana' }, { fruit: 'banana', color: 'yellow' },
   ] }, {}), [
@@ -61,6 +70,63 @@ test('matrix include and exclude follow original combinations', () => {
   ]);
   assert.deepEqual(matrices({ include: [{ a: 1 }, { a: 2 }] }, {}), [{ a: 1 }, { a: 2 }]);
   assert.deepEqual(matrices({ x: '\${{ vars.x }}' }, {}), [unresolved]);
+});
+
+test('the first matrix include can select a forbidden runner', async () => {
+  const result = await lintText(`on: push
+jobs:
+  ci:
+    runs-on: \${{ matrix.color }}
+    strategy:
+      matrix:
+        animal: [cat, dog]
+        include:
+          - {color: self-hosted}
+          - {animal: cat, color: ubuntu-latest}
+`);
+  assert.deepEqual(locations(result.violations), [{ file: main, line: 4, chain: ['job "ci"'] }]);
+  assert.equal(result.violations[0]?.class, 'self-hosted');
+});
+
+test('non-ASCII property and matrix keys fail closed', async () => {
+  const result = await lintText(`on: push
+jobs:
+  ci:
+    runs-on: \${{ fromJSON('{"K":"ubuntu-latest"}').k || 'self-hosted' }}
+`);
+  assert.deepEqual(locations(result.violations), [{ file: main, line: 4, chain: ['job "ci"'] }]);
+  assert.equal(result.violations[0]?.class, 'unknown');
+  assert.equal(expression("inputs['K']", { inputs: { k: 1 }, matrix: {} }), unresolved);
+  assert.deepEqual(matrices({ config: [{ 'K': 1 }], exclude: [{ config: { k: 1 } }] }, {}), [unresolved]);
+});
+
+test('wide mappings hit the YAML structure limit promptly', { timeout: 10000 }, async () => {
+  const entries = Array.from({ length: 100000 }, (_, i) => `      K${i}: x\n`).join('');
+  const result = await lintText(`on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    env:\n${entries}    steps: [{run: echo ok}]\n`);
+  assert.match(result.violations[0]!.message, /structure limit/);
+  const duplicate = await lintText('on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    runs-on: self-hosted\n');
+  assert.match(duplicate.violations[0]!.message, /Ambiguous/);
+});
+
+test('short-circuited operands do not consume evaluation budget', async () => {
+  let charged = 0;
+  const scope = { inputs: { data: `"${'a'.repeat(60000)}"` }, matrix: {} };
+  assert.equal(expression("'ubuntu-latest' || fromJSON(inputs.data)", scope, n => { charged += n; }), 'ubuntu-latest');
+  assert.equal(charged, 0);
+  assert.equal(expression("false && fromJSON(inputs.data)", scope, n => { charged += n; }), false);
+  assert.equal(charged, 0);
+  assert.equal(expression("'ok' || fromJSON(", scope), unresolved);
+  const jobs = Array.from({ length: 20 }, (_, i) => `  j${i}:\n    runs-on: \${{ 'ubuntu-latest' || fromJSON(inputs.data) }}`).join('\n');
+  const result = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      data: {type: string, default: '"${'a'.repeat(60000)}"'}\njobs:\n${jobs}\n`);
+  assert.equal(result.violations.length, 0);
+  assert.equal(result.jobs.length, 20);
+});
+
+test('dispatch overflow reports a limit and retains the push context', async () => {
+  const inputs = Array.from({ length: 9 }, (_, i) => `      flag${i}: {type: boolean}`).join('\n');
+  const result = await lintText(`on:\n  push:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  ci:\n    runs-on: \${{ inputs.flag0 || 'self-hosted' }}\n`);
+  assert.ok(result.violations.some(v => /dispatch expansion limit/.test(v.message)));
+  assert.ok(result.violations.some(v => v.runsOn === 'self-hosted' && v.chain[0] === 'job "ci"'));
 });
 
 test('parse and structural errors fail closed', async () => {

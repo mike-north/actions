@@ -1,4 +1,4 @@
-import { hasUnresolved, resolve, unresolved } from './expressions.js';
+import { asciiKey, hasUnresolved, resolve, unresolved } from './expressions.js';
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 function equal(a: unknown, b: unknown): boolean {
@@ -12,15 +12,21 @@ function equal(a: unknown, b: unknown): boolean {
 
 // Matrix variable names are case-insensitive. Reject ambiguous mappings.
 function normalize(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (Object.keys(value).some(key => !asciiKey(key))) return undefined;
   const entries = Object.entries(value).map(([key, v]) => [key.toLowerCase(), v] as const);
   if (new Set(entries.map(([key]) => key)).size !== entries.length) return undefined;
   return Object.fromEntries(entries);
 }
 
+function safeKeys(value: unknown): boolean {
+  if (Array.isArray(value)) return value.every(safeKeys);
+  return !record(value) || Object.entries(value).every(([key, v]) => asciiKey(key) && safeKeys(v));
+}
+
 export function matrices(raw: unknown, inputs: unknown, charge: (amount: number) => void = () => {}): unknown[] {
   if (raw === undefined) return [{}];
   const resolved = resolve(raw, { inputs, matrix: unresolved }, false, charge);
-  if (!record(resolved) || hasUnresolved(resolved)) return [unresolved];
+  if (!record(resolved) || hasUnresolved(resolved) || !safeKeys(resolved)) return [unresolved];
   const matrix = normalize(resolved);
   if (!matrix) return [unresolved];
   const { include = [], exclude = [], ...axes } = matrix;

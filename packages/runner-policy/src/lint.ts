@@ -1,6 +1,6 @@
 import { LineCounter, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from './classify.js';
-import { resolve, unresolved } from './expressions.js';
+import { asciiKey, resolve, unresolved } from './expressions.js';
 import { matrices } from './matrix.js';
 import type { Visibility } from './visibility.js';
 
@@ -17,7 +17,8 @@ type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean };
 
 // Reject YAML constructs and scalars whose meaning differs between YAML readers.
-function ambiguousYaml(node: unknown, key = false, depth = 0): boolean {
+function ambiguousYaml(node: unknown, key = false, depth = 0, budget = { nodes: 0 }): boolean {
+  if (++budget.nodes > 20000) throw new Error('structure limit');
   if (depth > 100) return true;
   if (!node || typeof node !== 'object') return false;
   if (isAlias(node) || 'anchor' in node && !!node.anchor) return true;
@@ -28,9 +29,9 @@ function ambiguousYaml(node: unknown, key = false, depth = 0): boolean {
       const name = pair.key.value.toLowerCase();
       if (name === '<<' || keys.has(name)) return true;
       keys.add(name);
-      if (ambiguousYaml(pair.key, true, depth + 1) || ambiguousYaml(pair.value, false, depth + 1)) return true;
+      if (ambiguousYaml(pair.key, true, depth + 1, budget) || ambiguousYaml(pair.value, false, depth + 1, budget)) return true;
     }
-  } else if (isSeq(node)) return node.items.some(item => ambiguousYaml(item, false, depth + 1));
+  } else if (isSeq(node)) return node.items.some(item => ambiguousYaml(item, false, depth + 1, budget));
   else if (isScalar(node)) {
     if (typeof node.value === 'number' && (!Number.isSafeInteger(node.value) || !/^[-+]?(?:0|[1-9][0-9]*)$/.test(node.source ?? ''))) return true;
     if (!key && node.type === 'PLAIN' && typeof node.value === 'string' && /^(?:y|n|yes|no|on|off|[-+]?0[0-9_]+|[-+]?\d[\d_]*:[\d_:]+|\d{4}-\d\d-\d\d(?:[Tt ].*)?)$/i.test(node.value)) return true;
@@ -63,7 +64,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       if (text.length > 2000000) return { error: 'Workflow exceeds size limit', line: 1, read: false };
       const counter = new LineCounter();
       try {
-        const doc = parseDocument(text, { lineCounter: counter, uniqueKeys: true });
+        const doc = parseDocument(text, { lineCounter: counter, uniqueKeys: false });
         if (doc.errors.length || !isMap(doc.contents)) {
           const offset = doc.errors[0]?.pos[0] ?? 0;
           return { error: doc.errors.length ? `Invalid workflow YAML: ${doc.errors[0]!.message}` : 'Workflow must be a mapping', line: counter.linePos(offset).line, read: false };
@@ -86,7 +87,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           }
         }
         return { workflow: { data, lines } };
-      } catch { return { error: 'Invalid workflow YAML', line: 1, read: false }; }
+      } catch (error) { return { error: error instanceof Error && error.message === 'structure limit' ? 'Workflow YAML structure limit exceeded' : 'Invalid workflow YAML', line: 1, read: false }; }
     })();
     cache.set(file, promise);
     return promise;
@@ -105,8 +106,8 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       return [key, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge)];
     }));
   }
-  function contexts(on: unknown, events: string[]): (Record<string, unknown> | typeof unresolved)[] {
-    const all: Record<string, unknown>[] = [];
+  function contexts(on: unknown, events: string[], file: string): (Record<string, unknown> | typeof unresolved)[] {
+    const all: (Record<string, unknown> | typeof unresolved)[] = [];
     if (events.includes('workflow_dispatch')) {
       const dispatch = record(on) && record(on.workflow_dispatch) ? on.workflow_dispatch : {};
       const defs = record(dispatch.inputs) ? dispatch.inputs : {};
@@ -114,9 +115,13 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       for (const [key, raw] of Object.entries(defs)) {
         const def = record(raw) ? raw : {};
         const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge)) : [defaults({ [key]: def })[key]];
-        if (variants.length * values.length > 256) return [unresolved];
+        if (variants.length * values.length > 256) {
+          problem(file, 1, [], 'Workflow dispatch expansion limit exceeded');
+          all.push(unresolved);
+          variants = [];
+          break;
+        }
         variants = variants.flatMap(v => values.map(value => ({ ...v, [key]: value })));
-        if (variants.length > 256) return [unresolved];
       }
       all.push(...variants);
     }
@@ -183,6 +188,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const call = record(callee.data.on) && record(callee.data.on.workflow_call) ? callee.data.on.workflow_call : {};
         const provided = raw.with === undefined ? {} : resolve(raw.with, scope, false, charge);
         if (!record(provided)) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
+        if ([...Object.keys(provided), ...Object.keys(record(call.inputs) ? call.inputs : {})].some(key => !asciiKey(key))) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
         const supplied = new Set(Object.keys(provided).map(key => key.toLowerCase()));
         const definitions = record(call.inputs) ? Object.fromEntries(Object.entries(call.inputs).filter(([key]) => !supplied.has(key.toLowerCase()))) : {};
         await visit(path, callee, { ...defaults(definitions), ...provided }, [...jobChain, uses], [...stack, path]);
@@ -199,7 +205,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     // Validate jobs even for uncalled reusable workflows.
     if (!record(workflow.data.jobs) || !Object.keys(workflow.data.jobs).length) { problem(file, 1, [], 'Workflow has missing or empty jobs'); continue; }
     let variants: (Record<string, unknown> | typeof unresolved)[];
-    try { variants = contexts(workflow.data.on, events); }
+    try { variants = contexts(workflow.data.on, events, file); }
     catch { problem(file, 1, [], 'Workflow evaluation limit exceeded or invalid data'); continue; }
     if (!variants.length) {
       for (const [id, raw] of Object.entries(workflow.data.jobs)) {

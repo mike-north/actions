@@ -1,5 +1,6 @@
 const maxStringLength = 65536;
 const maxDepth = 100;
+export const asciiKey = (key: string): boolean => /^[\x00-\x7f]*$/.test(key);
 
 function distinctJsonKeys(text: string): boolean {
   const objects: (Set<string> | null)[] = [];
@@ -12,7 +13,9 @@ function distinctJsonKeys(text: string): boolean {
       let next = i + 1;
       while (/\s/.test(text[next] ?? '')) next++;
       if (text[next] === ':' && objects.at(-1)) {
-        const key = (JSON.parse(text.slice(start, i + 1)) as string).toLowerCase();
+        const rawKey = JSON.parse(text.slice(start, i + 1)) as string;
+        if (!asciiKey(rawKey)) return false;
+        const key = rawKey.toLowerCase();
         const keys = objects.at(-1)!;
         if (keys.has(key)) return false;
         keys.add(key);
@@ -36,7 +39,7 @@ function safeJson(value: unknown): boolean {
   if (Array.isArray(value)) return value.every(safeJson);
   if (value !== null && typeof value === 'object') {
     const entries = Object.entries(value);
-    return new Set(entries.map(([key]) => key.toLowerCase())).size === entries.length && entries.every(([, v]) => safeJson(v));
+    return entries.every(([key]) => asciiKey(key)) && new Set(entries.map(([key]) => key.toLowerCase())).size === entries.length && entries.every(([, v]) => safeJson(v));
   }
   return true;
 }
@@ -91,14 +94,15 @@ export function expression(source: string, scope: Scope, charge: (amount: number
       return value[key];
     }
     const obj = value as Record<string, unknown>;
+    if (!asciiKey(String(key)) || Object.keys(obj).some(k => !asciiKey(k))) return unresolved;
     const found = Object.keys(obj).find(k => k.toLowerCase() === String(key).toLowerCase());
     return found === undefined ? null : obj[found];
   };
-  const primary = (): unknown => {
+  const primary = (evaluate: boolean): unknown => {
     const token = parts[pos++];
     if (!token) { invalid = true; return unresolved; }
     let value: unknown;
-    if (token === '(') { value = or(); if (!take(')')) invalid = true; }
+    if (token === '(') { value = or(evaluate); if (!take(')')) invalid = true; }
     else if (token.startsWith("'")) value = token.slice(1, -1).replace(/''/g, "'");
     else if (/^-?(?:\d|\.)/.test(token)) value = numericLiteral(token);
     else if (/^[a-z_]/i.test(token)) {
@@ -106,12 +110,12 @@ export function expression(source: string, scope: Scope, charge: (amount: number
       if (take('(')) {
         const args: unknown[] = [];
         if (peek() !== ')') {
-          args.push(or());
-          while (take(',')) args.push(or());
+          args.push(or(evaluate));
+          while (take(',')) args.push(or(evaluate));
         }
         if (!take(')')) invalid = true;
         const arg = args[0];
-        if (name !== 'fromjson' || args.length !== 1 || typeof arg !== 'string') value = unresolved;
+        if (!evaluate || name !== 'fromjson' || args.length !== 1 || typeof arg !== 'string') value = unresolved;
         else if (arg.length > maxStringLength) value = unresolved;
         else {
           charge(arg.length);
@@ -127,20 +131,20 @@ export function expression(source: string, scope: Scope, charge: (amount: number
       if (take('.')) {
         const key = parts[pos++];
         if (!key || !/^[a-z_][\w-]*$/i.test(key)) { invalid = true; return unresolved; }
-        value = property(value, key);
+        value = evaluate ? property(value, key) : unresolved;
       } else {
         pos++;
-        const key = or();
+        const key = or(evaluate);
         if (!take(']')) invalid = true;
-        value = property(value, key);
+        value = evaluate ? property(value, key) : unresolved;
       }
     }
     return value;
   };
   const truthy = (v: unknown) => v !== false && v !== 0 && v !== '' && v !== null;
-  const and = (): unknown => { let v = primary(); while (take('&&')) { const rhs = primary(); if (v !== unresolved && truthy(v)) v = rhs; } return v; };
-  const or = (): unknown => { let v = and(); while (take('||')) { const rhs = and(); if (v !== unresolved && !truthy(v)) v = rhs; } return v; };
-  const result = or();
+  const and = (evaluate: boolean): unknown => { let v = primary(evaluate); while (take('&&')) { const selected = evaluate && v !== unresolved && truthy(v); const rhs = primary(selected); if (selected) v = rhs; } return v; };
+  const or = (evaluate: boolean): unknown => { let v = and(evaluate); while (take('||')) { const selected = evaluate && v !== unresolved && !truthy(v); const rhs = and(selected); if (selected) v = rhs; } return v; };
+  const result = or(true);
   return invalid || pos !== parts.length ? unresolved : result;
 }
 
