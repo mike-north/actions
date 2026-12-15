@@ -6,11 +6,12 @@ account's included allowance and can cost money after that.
 
 The check reads the workflow files and blocks merges into the branches you require it on. It
 does not stop other workflows from starting, and someone who can edit a workflow can also
-remove the check, so review changes under `.github/` before you merge them. Write runner
-labels out in the workflow. For a manual run that picks its runner, use a `choice` input whose
-options are all self-hosted, read it as `${{ inputs.runner }}`, and keep that job in a workflow
-that only runs manually. With a free-text input the
-check sees only the default value.
+remove the check, so review changes under `.github/` before you merge them.
+
+It has one known gap: if a manual run takes its runner from a free-text input, the check looks
+only at the default value, so it can pass while someone types in a GitHub-hosted runner. Write
+the labels out instead. If people must choose, use a `choice` input in a workflow that only
+runs manually, with `runs-on: [self-hosted, "${{ inputs.runner }}"]`.
 
 ## 1. Set a spending limit
 
@@ -74,9 +75,9 @@ jobs:
 ```
 
 The gate reads every workflow in the repo at the commit being tested, so it covers workflows
-other than this one. A workflow whose only trigger is `workflow_call`, and that nothing in the
-repo calls, is the exception: its runners are checked only in the repos that call it. Keep
-`timeout-minutes` under 60, because the runner host stops any job at about an hour.
+other than this one. A reusable workflow is checked when a workflow that can run on its own
+calls it. One that is only called from other repos is checked there. Keep `timeout-minutes`
+under 60, because the runner host stops any job at about an hour.
 
 ### If the repo already has CI
 
