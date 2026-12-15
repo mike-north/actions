@@ -200,10 +200,18 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (events.includes('workflow_dispatch')) {
       const dispatch = record(on) && record(on.workflow_dispatch) ? on.workflow_dispatch : {};
       const defs = record(dispatch.inputs) ? dispatch.inputs : {};
-      const relevant = JSON.stringify(record(job) ? [job['runs-on'], job.strategy, job.uses, job.with] : []).toLowerCase();
+      const strings: string[] = [];
+      const collect = (value: unknown): void => {
+        if (typeof value === 'string') strings.push(value);
+        else if (Array.isArray(value)) value.forEach(collect);
+        else if (record(value)) for (const [key, item] of Object.entries(value)) { strings.push(key); collect(item); }
+      };
+      if (record(job)) [job['runs-on'], job.strategy, job.uses, job.with].forEach(collect);
+      const relevant = strings.join('\n').toLowerCase();
+      const computed = strings.some(value => value.includes('${{') && /\binputs\b/i.test(value.replace(/\binputs\s*\[\s*'(?:[^']|'')*'\s*\]/gi, '').replace(/\binputs\s*\.\s*[a-z_][\w-]*/gi, '')));
       let variants: Record<string, unknown>[] = [{}];
       for (const [key, raw] of Object.entries(defs)) {
-        if (!relevant.includes(key.toLowerCase())) {
+        if (!computed && !relevant.includes(key.toLowerCase())) {
           variants = variants.map(v => ({ ...v, [key]: unresolved }));
           continue;
         }
@@ -251,7 +259,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (record(raw.strategy) && !validMatrixStructure(raw.strategy.matrix)) { problem(file, workflow.lines.get(`${id}:strategy`) ?? line, chain, 'Invalid matrix declaration'); return false; }
     return true;
   }
-  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string, remote?: RemoteRequest) {
+  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: { symbolic: string; immutable: string }[], entryJob?: string, remote?: RemoteRequest) {
     const jobs = workflow.data.jobs;
     if (!record(jobs) || !Object.keys(jobs).length) { problem(file, 1, chain, 'Workflow has missing or empty jobs'); return; }
     const parentJobs = checkedJobs;
@@ -305,7 +313,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const target: RemoteRequest | undefined = local ? (remote ? { ...remote, path } : undefined) : { owner: match![1]!, repo: match![2]!, path, ref: refKey(match![4]!) };
         const identity = target ? remoteKey(target) : path;
         const displayFile = target ? `${target.owner}/${target.repo}/${target.path}@${target.ref}` : path;
-        const inStack = (key: string) => stack.some(item => item.split('|').includes(key));
+        const inStack = (key: string) => stack.some(item => item.symbolic === key || item.immutable === key);
         if (inStack(identity)) { problem(file, at, jobChain, 'Reusable workflow call cycle'); continue; }
         if (stack.length >= 10) { problem(file, at, jobChain, 'Reusable workflow nesting exceeds 10 levels'); continue; }
         if (invalidInputs[rowIndex]) continue;
@@ -350,7 +358,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         }));
         const savedSource = activeSource;
         if (target && !activeSource) activeSource = { file, line: at };
-        try { await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, identity === immutableIdentity ? identity : `${identity}|${immutableIdentity}`], undefined, immutableTarget); }
+        try { await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, { symbolic: identity, immutable: immutableIdentity }], undefined, immutableTarget); }
         finally { activeSource = savedSource; }
       }
       } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }
@@ -381,10 +389,10 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       let variants: (Record<string, unknown> | typeof unresolved)[];
       try { variants = contexts(workflow.data.on, events, file, workflow, id, job, inputValues); }
       catch { problem(file, workflow.lines.get(id) ?? 1, [`job "${id}"`], 'Workflow evaluation limit exceeded or invalid data'); continue; }
-      for (const context of variants) await visit(file, workflow, context, [], [file], id);
+      for (const context of variants) await visit(file, workflow, context, [], [{ symbolic: file, immutable: file }], id);
     }
     if (events.some(e => e !== 'workflow_call' && e !== 'workflow_dispatch')) {
-      try { await visit(file, workflow, {}, [], [file]); }
+      try { await visit(file, workflow, {}, [], [{ symbolic: file, immutable: file }]); }
       catch { problem(file, 1, [], 'Workflow contains invalid or excessively complex data'); }
     }
   }

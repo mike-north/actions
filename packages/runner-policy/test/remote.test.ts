@@ -404,9 +404,9 @@ test('renamed repository redirects preserve commit and contents paths, query, an
     return new Response(url.pathname.includes('/commits/') ? sha : 'ok');
   } });
   assert.deepEqual(await reader({ owner: 'a', repo: 'b', path: 'x', ref: 'main' }), { status: 'found', text: 'ok', commit: sha });
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 3);
   assert.match(calls[1]!, /repositories\/123\/commits\/tags\/main$/);
-  assert.match(calls[3]!, new RegExp(`repositories/123/contents/x\\?ref=${sha}$`));
+  assert.match(calls[2]!, new RegExp(`repositories/123/contents/x\\?ref=${sha}$`));
 });
 
 test('structural errors and certain matrix rows survive uncertainty and unavailable readers', async () => {
@@ -518,4 +518,24 @@ test('recursive aliases are rejected and sibling annotations retain their source
   const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text, readRemote: async () => ({ status: 'found', commit: sha, text: recursive }), requireShaPins: 'off' });
   assert.ok(result.violations.some(f => f.reason === 'invalid'));
   assert.deepEqual(result.violations.find(f => f.runsOn === 'self-hosted')?.source, { file: main, line: 4 });
+});
+
+test('repository identity stays pinned across redirects and requests in a run', async () => {
+  const calls: string[] = [];
+  const reader = createGitHubReader({ fetch: async input => {
+    const url = new URL(String(input));
+    calls.push(url.pathname);
+    if (url.pathname.startsWith('/repos/')) return new Response(null, { status: 301, headers: { location: url.href.replace('/repos/a/b/', '/repositories/123/') } });
+    if (url.pathname.includes('/contents/')) return new Response(null, { status: 301, headers: { location: url.href.replace('/repositories/123/', '/repositories/456/') } });
+    return new Response(sha);
+  } }).forRun!();
+  assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: 'main' })).status, 'not-found');
+  assert.equal((await reader({ owner: 'A', repo: 'B', path: 'y', ref: sha })).status, 'not-found');
+  assert.ok(!calls.some(path => path.includes('/repositories/456/')));
+  assert.ok(calls.includes('/repositories/123/contents/y'));
+});
+
+test('cycle identities preserve pipe characters in refs', async () => {
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry('acme/repo/.github/workflows/a.yml@main|backup'), requireShaPins: 'off', readRemote: async request => ({ status: 'found', commit: request.ref === 'main' ? 'b'.repeat(40) : sha, text: request.ref === 'main' ? reusable('ubuntu-latest') : entry('acme/repo/.github/workflows/a.yml@main').replace('on: push', 'on: workflow_call') }) });
+  assert.deepEqual(result.violations, []);
 });

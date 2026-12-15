@@ -3,7 +3,7 @@ import { isCommit, validRequest } from './references.js';
 export interface RemoteRequest { owner: string; repo: string; path: string; ref: string }
 export type RemoteResult = { status: 'found'; text: string; commit: string } | { status: 'not-found' } | { status: 'unavailable' } | { status: 'too-large' };
 export interface GitHubReaderOptions { token?: string; apiUrl?: string; fetch?: typeof fetch; timeoutMs?: number }
-type ReadResult = { status: 'found'; text: string } | Exclude<RemoteResult, { status: 'found' }>;
+type ReadResult = { status: 'found'; text: string; repositoryId?: string } | Exclude<RemoteResult, { status: 'found' }>;
 export type RemoteReader = ((request: RemoteRequest) => Promise<RemoteResult>) & { forRun?: () => RemoteReader };
 
 /** Creates a bounded, credential-safe GitHub contents reader. */
@@ -29,11 +29,11 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
       ]);
     } finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
   }
-  async function read(path: string, query: string, accept: string, signal: AbortSignal, tagLookup = false): Promise<ReadResult | { status: 'try-heads' }> {
+  async function read(path: string, query: string, accept: string, signal: AbortSignal, tagLookup = false, repository?: { key: string; ids: Map<string, string> }): Promise<ReadResult | { status: 'try-heads' }> {
     let url = new URL(base);
     url.pathname = `${prefix}${path}`;
     url.search = query;
-    const suffix = path.replace(/^\/repos\/[^/]+\/[^/]+/, '');
+    const suffix = path.replace(/^\/(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)/, '');
     for (let redirects = 0; redirects <= 5; redirects++) {
       if (url.origin !== base.origin) return { status: 'not-found' };
       const headers: Record<string, string> = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
@@ -46,8 +46,15 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
         if (!location || redirects !== 0) return { status: 'not-found' };
         let next: URL;
         try { next = new URL(location, url); } catch { return { status: 'not-found' }; }
-        const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/repositories/[0-9]+${suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
-        if (next.origin !== base.origin || next.username || next.password || next.hash || !expected.test(next.pathname) || next.search !== query) return { status: 'not-found' };
+        const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/repositories/([0-9]+)${suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+        const match = expected.exec(next.pathname);
+        if (next.origin !== base.origin || next.username || next.password || next.hash || !match || next.search !== query) return { status: 'not-found' };
+        const id = match[1]!;
+        if (repository) {
+          const pinned = repository.ids.get(repository.key);
+          if (pinned && pinned !== id) return { status: 'not-found' };
+          repository.ids.set(repository.key, id);
+        }
         url = next;
         continue;
       }
@@ -76,12 +83,13 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-      return { status: 'found', text: new TextDecoder().decode(bytes) };
+      return { status: 'found', text: new TextDecoder().decode(bytes), repositoryId: repository && repository.ids.get(repository.key) };
     }
     return { status: 'not-found' };
   }
   // Each lint run gets its own ref and immutable-content caches; standalone reads retain neither.
   function session(): RemoteReader {
+  const ids = new Map<string, string>();
   const commits = new Map<string, Promise<ReadResult>>();
   const contents = new Map<string, Promise<ReadResult | { status: 'try-heads' }>>();
   return async request => {
@@ -91,7 +99,9 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const operation = async (): Promise<RemoteResult> => {
-        const repo = `/repos/${encodeURIComponent(request.owner)}/${encodeURIComponent(request.repo)}`;
+        const repoKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}`;
+        const repository = { key: repoKey, ids };
+        const repo = () => ids.has(repoKey) ? `/repositories/${ids.get(repoKey)}` : `/repos/${encodeURIComponent(request.owner)}/${encodeURIComponent(request.repo)}`;
         let commit = isCommit(request.ref) ? request.ref.toLowerCase() : request.ref;
         if (!isCommit(commit)) {
           const key = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}@${request.ref}`;
@@ -99,8 +109,8 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
           if (!pending) {
             pending = (async () => {
               const encoded = encodeURIComponent(request.ref);
-              const tag = await read(`${repo}/commits/tags/${encoded}`, '', 'application/vnd.github.sha', controller.signal, true);
-              const resolved = tag.status === 'try-heads' ? await read(`${repo}/commits/heads/${encoded}`, '', 'application/vnd.github.sha', controller.signal) : tag;
+              const tag = await read(`${repo()}/commits/tags/${encoded}`, '', 'application/vnd.github.sha', controller.signal, true, repository);
+              const resolved = tag.status === 'try-heads' ? await read(`${repo()}/commits/heads/${encoded}`, '', 'application/vnd.github.sha', controller.signal, false, repository) : tag;
               return resolved.status === 'try-heads' ? { status: 'not-found' } : resolved;
             })();
             commits.set(key, pending);
@@ -113,11 +123,11 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
         const contentKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}/${request.path}@${commit}`;
         let pendingContent = contents.get(contentKey);
         if (!pendingContent) {
-          pendingContent = read(`${repo}/contents/${request.path.split('/').map(encodeURIComponent).join('/')}`, `?ref=${encodeURIComponent(commit)}`, 'application/vnd.github.raw+json', controller.signal);
+          pendingContent = read(`${repo()}/contents/${request.path.split('/').map(encodeURIComponent).join('/')}`, `?ref=${encodeURIComponent(commit)}`, 'application/vnd.github.raw+json', controller.signal, false, repository);
           contents.set(contentKey, pendingContent);
         }
         const content = await pendingContent;
-        return content.status === 'found' ? { ...content, commit } : content.status === 'try-heads' ? { status: 'not-found' } : content;
+        return content.status === 'found' ? { status: 'found', text: content.text, commit } : content.status === 'try-heads' ? { status: 'not-found' } : content;
       };
       return await Promise.race([operation(), new Promise<RemoteResult>(resolve => { timer = setTimeout(() => { controller.abort(); resolve({ status: 'unavailable' }); }, options.timeoutMs ?? 10000); })]);
     } catch { return { status: 'unavailable' }; }

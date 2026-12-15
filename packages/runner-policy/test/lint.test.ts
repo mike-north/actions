@@ -204,7 +204,7 @@ test('dispatch expands only referenced inputs and deduplicates choices', async (
   const deduped = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: choice, options: [${choices}]}\njobs:\n  ci:\n    runs-on: \${{ inputs.RUNNER }}\n`);
   assert.equal(deduped.violations.length, 0);
   const missed = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: boolean}\njobs:\n  ci:\n    runs-on: \${{ inputs[fromJSON('"\\u0072unner"')] && 'self-hosted' || 'ubuntu-latest' }}\n`);
-  assert.equal(missed.violations[0]?.class, 'unknown');
+  assert.equal(missed.violations[0]?.class, 'self-hosted');
 });
 
 test('known missing and scalar properties permit fallback while unresolved properties do not', async () => {
@@ -236,7 +236,6 @@ test('parse and structural errors fail closed', async () => {
     assert.equal(result.violations[0]!.file, main);
   }
 });
-
 
 test('cycles, missing workflow_call, and unresolved calls fail closed', async () => {
   const files: Record<string, string> = {
@@ -480,7 +479,6 @@ jobs:
   assert.equal(result.violations.length, 1);
   assert.deepEqual([result.violations[0]!.chain, result.violations[0]!.runsOn], [['job "test"'], 'self-hosted']);
 });
-
 
 test('JSON key collisions and unsafe numbers cannot select an allowed runner', async () => {
   for (const json of ['{"Runner":"ubuntu-latest","runner":"self-hosted"}', '{"nested":{"X":1,"x":2},"runner":"ubuntu-latest"}', '{"runner":"ubuntu-latest","runner":"self-hosted"}', '{"n":9007199254740993,"runner":"ubuntu-latest"}', '{"n":1.0000000000000001,"runner":"ubuntu-latest"}']) {
@@ -797,4 +795,16 @@ test('deep expressions, JSON and YAML fail closed', async () => {
   assert.equal(expression(`fromJSON('${'['.repeat(150)}0${']'.repeat(150)}')`, scope), unresolved);
   const result = await lintText(`on: push\njobs:\n  unit:\n    runs-on: ${'['.repeat(150)}ubuntu-latest${']'.repeat(150)}\n`);
   assert.ok(result.violations.length);
+});
+
+test('dispatch computed input indexes enumerate choices without expanding unrelated inputs', async () => {
+  const inputs = Array.from({ length: 10 }, (_, i) => `      unused${i}: {type: boolean}`).join('\n');
+  const run = (expr: string, extra = '') => lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: choice, options: [ubuntu-latest, self-hosted]}\n${extra}\njobs:\n  test:\n    runs-on: |-\n      \${{ ${expr} }}\n`, allowUnresolved: ['main.yml:test'] });
+  for (const expr of [`inputs[fromJSON('"r\\u0075nner"')]`, `(inputs)[fromJSON('"r\\u0075nner"')]`, `'}}' == 'x' || inputs[fromJSON('"r\\u0075nner"')]`]) {
+    const result = await run(expr);
+    assert.ok(result.violations.some(f => f.class === 'self-hosted'), expr);
+  }
+  const ordinary = await run("inputs [ 'runner' ]", inputs);
+  assert.ok(ordinary.violations.some(f => f.class === 'self-hosted'));
+  assert.ok(!ordinary.violations.some(f => /expansion limit/.test(f.message)));
 });
