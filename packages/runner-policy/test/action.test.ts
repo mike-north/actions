@@ -413,13 +413,16 @@ test('a secondary rate limit body remains a failure with an unresolved allowance
 });
 
 test('an unavailable remote remains a failure even with an unresolved allowance', async () => {
-  const f = fixture({
-    config: 'allow-unresolved: ["test.yml:build"]',
-    workflow: 'on: push\njobs:\n  build:\n    uses: external/repo/.github/workflows/remote.yml@' + base,
-    respond: url => url.pathname.includes('/external/repo/') ? new Response(null, { status: 503 }) : undefined,
-  });
-  assert.equal(await f.execute(), 1);
-  assert.equal(f.report.violations[0].reason, 'remote-unavailable');
+  for (const [status, violations] of [[400, 1], [408, 1], [409, 1], [429, 1], [500, 1], [503, 1], [401, 0], [403, 0], [404, 0]] as const) {
+    const f = fixture({
+      config: 'allow-unresolved: ["test.yml:build"]',
+      workflow: 'on: push\njobs:\n  build:\n    uses: external/repo/.github/workflows/remote.yml@' + base,
+      respond: url => url.pathname.includes('/external/repo/') ? new Response(null, { status }) : undefined,
+    });
+    assert.equal(await f.execute(), violations, String(status));
+    assert.equal(f.report.violations.length, violations, String(status));
+    if (violations) assert.equal(f.report.violations[0].reason, 'remote-unavailable', String(status));
+  }
 });
 
 test('both forms of self-repository workflow reference read the head commit', async () => {

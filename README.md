@@ -45,6 +45,8 @@ Policy exceptions are configured only in `.github/runner-policy.yml` at the pull
 - `allow-unresolved`: exceptions as `file.yml:job-id` entries.
 - `require-sha-pins` sets pin enforcement to `off`, `warn`, or `error`. The default is `warn`.
 
+The workflows checked are those at the commit that triggered the run (`GITHUB_SHA`). Run the check on `pull_request`, because `pull_request_target` runs at the base branch and would not see the changes a pull request proposes.
+
 There are no inputs for loosening policy. A changed workflow runs once before this check can fail it. Manual-run free text inputs are checked at their default values only.
 
 ## Development
