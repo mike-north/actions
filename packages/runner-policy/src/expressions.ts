@@ -102,7 +102,8 @@ export function expression(source: string, scope: Scope, charge: (amount: number
   const peek = () => parts[pos];
   const take = (s: string) => peek() === s ? (pos++, true) : false;
   const property = (value: unknown, key: unknown): unknown => {
-    if (value === unresolved || typeof key !== 'string' && typeof key !== 'number' || value === null || typeof value !== 'object') return unresolved;
+    if (value === unresolved || typeof key !== 'string' && typeof key !== 'number') return unresolved;
+    if (value === null || typeof value !== 'object') return null;
     if (Array.isArray(value)) {
       if (typeof key !== 'number' || !Number.isInteger(key) || key < 0 || key >= value.length) return unresolved;
       return value[key];

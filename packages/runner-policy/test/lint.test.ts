@@ -135,9 +135,43 @@ test('short-circuited operands do not consume evaluation budget', async () => {
 
 test('dispatch overflow reports a limit and retains the push context', async () => {
   const inputs = Array.from({ length: 9 }, (_, i) => `      flag${i}: {type: boolean}`).join('\n');
-  const result = await lintText(`on:\n  push:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  ci:\n    runs-on: \${{ inputs.flag0 || 'self-hosted' }}\n`);
+  const references = Array.from({ length: 9 }, (_, i) => `inputs.flag${i}`).join(' || ');
+  const result = await lintText(`on:\n  push:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  ci:\n    runs-on: \${{ ${references} || 'self-hosted' }}\n`);
   assert.ok(result.violations.some(v => /dispatch expansion limit/.test(v.message)));
   assert.ok(result.violations.some(v => v.runsOn === 'self-hosted' && v.chain[0] === 'job "ci"'));
+});
+
+test('dispatch expands only referenced inputs and deduplicates choices', async () => {
+  const inputs = Array.from({ length: 9 }, (_, i) => `      flag${i}: {type: boolean}`).join('\n');
+  const unused = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  ci:\n    runs-on: ubuntu-latest\n`);
+  assert.equal(unused.violations.length, 0);
+  const choices = Array.from({ length: 300 }, () => 'ubuntu-latest').join(', ');
+  const deduped = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: choice, options: [${choices}]}\njobs:\n  ci:\n    runs-on: \${{ inputs.RUNNER }}\n`);
+  assert.equal(deduped.violations.length, 0);
+  const missed = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: boolean}\njobs:\n  ci:\n    runs-on: \${{ inputs[fromJSON('"\\u0072unner"')] && 'self-hosted' || 'ubuntu-latest' }}\n`);
+  assert.equal(missed.violations[0]?.class, 'unknown');
+});
+
+test('known missing and scalar properties permit fallback while unresolved properties do not', async () => {
+  const scope = { inputs: { missing: null, string: 'a', number: 1, boolean: false, unknown: unresolved }, matrix: {} };
+  for (const base of ['missing', 'string', 'number', 'boolean']) assert.equal(expression(`inputs.${base}.runner || 'ubuntu-latest'`, scope), 'ubuntu-latest');
+  assert.equal(expression("inputs.unknown.runner || 'ubuntu-latest'", scope), unresolved);
+  assert.equal(expression("inputs.missing[vars.key] || 'ubuntu-latest'", scope), unresolved);
+  const result = await lintText(`on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        include:\n          - suite: unit\n          - suite: integration\n            config: {runner: ubuntu-24.04}\n    runs-on: \${{ matrix.config.runner || 'ubuntu-latest' }}\n`);
+  assert.equal(result.violations.length, 0);
+  assert.deepEqual(result.jobs.map(job => job.runsOn), ['ubuntu-latest', 'ubuntu-24.04']);
+});
+
+test('unresolved matrix runner leaves retain self-hosted precedence', async () => {
+  for (const runner of ['{group: "\${{ vars.group }}", labels: [self-hosted]}', '[self-hosted, "\${{ vars.label }}"]']) {
+    const workflow = `on: push\njobs:\n  build:\n    strategy:\n      matrix:\n        runner: [${runner}]\n    runs-on: \${{ matrix.runner }}\n`;
+    const result = await lint({ visibility: 'private', entryFiles: [main], readFile: async () => workflow });
+    assert.equal(result.violations.length, 0);
+    assert.equal(result.jobs[0]?.class, 'self-hosted');
+    assert.match(JSON.stringify(result.jobs[0]?.runsOn), /\$\{\{/);
+  }
+  const unknown = await lintText(`on: push\njobs:\n  build:\n    strategy:\n      matrix:\n        runner: [['\${{ vars.label }}']]\n    runs-on: \${{ matrix.runner }}\n`);
+  assert.equal(unknown.violations[0]?.class, 'unknown');
 });
 
 test('parse and structural errors fail closed', async () => {
@@ -669,8 +703,9 @@ test('job instance cap reports the field and caller chain', async () => {
   const callee = '.github/workflows/reuse.yml';
   const inputs = Array.from({ length: 8 }, (_, i) => `      f${i}: {type: boolean}`).join('\n');
   const jobs = Array.from({ length: 40 }, (_, i) => `  j${i}:\n    runs-on: ubuntu-latest`).join('\n');
+  const withInputs = Array.from({ length: 8 }, (_, i) => `      f${i}: \${{ inputs.f${i} }}`).join('\n');
   const files: Record<string, string> = {
-    [main]: `on:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n`,
+    [main]: `on:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n    with:\n${withInputs}\n`,
     [callee]: `on: workflow_call\njobs:\n${jobs}\n`,
   };
   // Each context adds the caller plus 40 callee jobs: the 10,001st is j36.

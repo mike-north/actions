@@ -13,6 +13,12 @@ export interface LintOptions {
 export interface Finding { file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
 export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: Finding[] }
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+function runnerValue(value: unknown): unknown {
+  if (value === unresolved) return '${{ unresolved }}';
+  if (Array.isArray(value)) return value.map(runnerValue);
+  if (record(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, runnerValue(item)]));
+  return value;
+}
 function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   if (!dispatch && type !== 'string' && type !== 'number' && type !== 'boolean') return unresolved;
   if (type === 'string' || type === 'choice' || type === 'environment') {
@@ -138,24 +144,30 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       return [key, inputValue(type, resolved, dispatch)];
     }));
   }
-  function contexts(on: unknown, events: string[], file: string): (Record<string, unknown> | typeof unresolved)[] {
+  function contexts(on: unknown, events: string[], file: string, jobs: Record<string, unknown>): (Record<string, unknown> | typeof unresolved)[] {
     const all: (Record<string, unknown> | typeof unresolved)[] = [];
     if (events.includes('workflow_dispatch')) {
       const dispatch = record(on) && record(on.workflow_dispatch) ? on.workflow_dispatch : {};
       const defs = record(dispatch.inputs) ? dispatch.inputs : {};
+      const relevant = JSON.stringify(Object.values(jobs).filter(record).map(job => [job['runs-on'], job.strategy, job.uses, job.with])).toLowerCase();
       let variants: Record<string, unknown>[] = [{}];
       for (const [key, raw] of Object.entries(defs)) {
+        if (!relevant.includes(key.toLowerCase())) {
+          variants = variants.map(v => ({ ...v, [key]: unresolved }));
+          continue;
+        }
         const def = record(raw) ? raw : {};
         const fallback = defaults({ [key]: def }, true)[key];
         const values = def.type === 'boolean' ? [true, false] : def.type === 'number' && typeof fallback === 'number' ? [fallback, Object.hasOwn(def, 'default') ? String(fallback) : ''] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => inputValue(def.type, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge), true)) : [fallback];
         if (Object.hasOwn(def, 'default') && !values.includes(fallback)) values.push(fallback);
-        if (variants.length * values.length > 256) {
+        const uniqueValues = [...new Set(values)];
+        if (variants.length * uniqueValues.length > 256) {
           problem(file, 1, [], 'Workflow dispatch expansion limit exceeded');
           all.push(unresolved);
           variants = [];
           break;
         }
-        variants = variants.flatMap(v => values.map(value => ({ ...v, [key]: value })));
+        variants = variants.flatMap(v => uniqueValues.map(value => ({ ...v, [key]: value })));
       }
       all.push(...variants);
     }
@@ -191,7 +203,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         if (hasRuns) {
           const value = resolve(raw['runs-on'], scope, typeof raw['runs-on'] !== 'string', charge);
           const whollyUnresolved = value === unresolved;
-          const resolved = whollyUnresolved ? raw['runs-on'] : value;
+          const resolved = whollyUnresolved ? raw['runs-on'] : runnerValue(value);
           const runner = whollyUnresolved ? { class: 'unknown' as const } : classify(resolved, options.classifyOptions);
           const at = workflow.lines.get(`${id}:runs-on`) ?? line;
           const display = resolved === undefined ? 'undefined' : JSON.stringify(resolved);
@@ -245,7 +257,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     // Validate jobs even for uncalled reusable workflows.
     if (!record(workflow.data.jobs) || !Object.keys(workflow.data.jobs).length) { problem(file, 1, [], 'Workflow has missing or empty jobs'); continue; }
     let variants: (Record<string, unknown> | typeof unresolved)[];
-    try { variants = contexts(workflow.data.on, events, file); }
+    try { variants = contexts(workflow.data.on, events, file, workflow.data.jobs); }
     catch { problem(file, 1, [], 'Workflow evaluation limit exceeded or invalid data'); continue; }
     if (!variants.length) {
       for (const [id, raw] of Object.entries(workflow.data.jobs)) {
