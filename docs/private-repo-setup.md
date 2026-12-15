@@ -50,8 +50,9 @@ Create `.github/workflows/ci.yml` from the example below, and replace four thing
 - The SHA after `actions/checkout@`: the full commit SHA of a
   [release of checkout](https://github.com/actions/checkout/releases). It is a different SHA.
 - `./run-your-tests`: your own test command.
-- `main`: your default branch, if it has another name. Put it in single quotes.
-  A name with a pattern character such as `+` also needs a backslash: `['release\+ci']`.
+- `main`: your default branch, if it has another name. Put it in single quotes. A name with a
+  pattern character such as `+` also needs a backslash: `['release\+ci']`. Double any `'` in
+  the name.
 
 ```yaml
 name: ci
@@ -271,7 +272,7 @@ outside contributors could otherwise run code on your hosts. Do these in order:
 3. Going public also publishes the logs and artifacts of past workflow runs, and lets
    workflows from outside pull requests read Actions caches.
    - List the runs that have not finished, and cancel each with `gh run cancel <id>`. Repeat
-     until the list is empty:
+     until the list is empty, adding `--force` for a run that does not stop:
 
      ```sh
      gh api --paginate 'repos/{owner}/{repo}/actions/runs?per_page=100' \
@@ -279,7 +280,7 @@ outside contributors could otherwise run code on your hosts. Do these in order:
      ```
 
    - Then delete every run whose log or artifacts hold something private with
-     `gh run delete <id>`, and all caches with `gh cache delete --all`.
+     `gh run delete <id>`, and all caches with `gh cache delete --all --succeed-on-no-caches`.
 4. Delete the repo's secrets for reading other private repos, and revoke any of those tokens
    that nothing else uses. Jobs that used them fail until step 7. Remove the repo from the
    runner GitHub App. In Settings > Actions > Runners, check that no self-hosted runner is
