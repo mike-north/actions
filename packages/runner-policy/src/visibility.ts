@@ -17,6 +17,12 @@ function readVisibility(value: unknown): Visibility | undefined {
   return undefined;
 }
 
+export class VisibilityContradiction extends Error {
+  constructor(mode: string, readonly visibility: Visibility) {
+    super(`mode: ${mode} contradicts this repository's visibility (${visibility})`);
+  }
+}
+
 export async function resolveVisibility(
   eventPayload: unknown,
   apiFetcher?: () => Promise<unknown>,
@@ -40,7 +46,7 @@ export async function resolveVisibility(
   }
   if (visibility) {
     if (mode !== 'auto' && (mode === 'public') !== (visibility === 'public')) {
-      throw new Error(`mode: ${mode} contradicts this repository's visibility (${visibility})`);
+      throw new VisibilityContradiction(mode, visibility);
     }
     return { visibility, source };
   }

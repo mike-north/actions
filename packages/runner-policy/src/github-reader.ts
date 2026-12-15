@@ -6,8 +6,10 @@ export interface GitHubReaderOptions { token?: string; apiUrl?: string; fetch?: 
 type ReadResult = { status: 'found'; text: string; repositoryId?: string } | Exclude<RemoteResult, { status: 'found' }>;
 export type RemoteReader = ((request: RemoteRequest) => Promise<RemoteResult>) & { forRun?: () => RemoteReader; request?: (path: string, query?: string) => Promise<ReadResult> };
 
+type GitHubReader = RemoteReader & { request: NonNullable<RemoteReader['request']> };
+
 /** Creates a bounded, credential-safe GitHub contents reader. */
-export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteReader {
+export function createGitHubReader(options: GitHubReaderOptions = {}): GitHubReader {
   const base = new URL(options.apiUrl ?? 'https://api.github.com');
   if (base.username || base.password || base.search || base.hash || (base.protocol !== 'https:' && !(options.apiUrl && base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))) throw new Error('GitHub API URL must use HTTPS (HTTP is allowed for localhost)');
   const prefix = base.pathname.replace(/\/$/, '');
@@ -34,8 +36,9 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
     url.pathname = `${prefix}${path}`;
     url.search = query;
     const suffix = path.replace(/^\/(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)/, '');
-    for (let redirects = 0; redirects <= 5; redirects++) {
-      if (url.origin !== base.origin) return { status: 'not-found' };
+    const invalidRedirect = { status: strict ? 'unavailable' : 'not-found' } as const;
+    for (let redirects = 0; redirects < 2; redirects++) {
+      if (url.origin !== base.origin) return invalidRedirect;
       const headers: Record<string, string> = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
       if (options.token) headers.Authorization = `Bearer ${options.token}`;
       const response = await fetcher(url, { headers, redirect: 'manual', signal });
@@ -43,16 +46,16 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         await cancel(response.body, signal);
-        if (!location || redirects !== 0) return { status: 'not-found' };
+        if (!location || redirects !== 0) return invalidRedirect;
         let next: URL;
-        try { next = new URL(location, url); } catch { return { status: 'not-found' }; }
+        try { next = new URL(location, url); } catch { return invalidRedirect; }
         const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/repositories/([0-9]+)${suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
         const match = expected.exec(next.pathname);
-        if (next.origin !== base.origin || next.username || next.password || next.hash || !match || next.search !== query) return { status: 'not-found' };
+        if (next.origin !== base.origin || next.username || next.password || next.hash || !match || next.search !== query) return invalidRedirect;
         const id = match[1]!;
         if (repository) {
           const pinned = repository.ids.get(repository.key);
-          if (pinned && pinned !== id) return { status: 'not-found' };
+          if (pinned && pinned !== id) return invalidRedirect;
           repository.ids.set(repository.key, id);
         }
         url = next;
@@ -80,12 +83,13 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
           chunks.push(value);
         }
       } finally { signal.removeEventListener('abort', abortReader); }
+      if (signal.aborted) return { status: 'unavailable' };
       const bytes = new Uint8Array(size);
       let offset = 0;
       for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
       return { status: 'found', text: new TextDecoder().decode(bytes), repositoryId: repository && repository.ids.get(repository.key) };
     }
-    return { status: 'not-found' };
+    return invalidRedirect;
   }
   // Each lint run gets its own ref and immutable-content caches; standalone reads retain neither.
   function session(): RemoteReader {
@@ -134,8 +138,8 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
     finally { if (timer) clearTimeout(timer); release(); }
   };
   }
-  const reader: RemoteReader = request => session()(request);
-  reader.request = async (path, query = '') => {
+  const reader = (request: RemoteRequest) => session()(request);
+  reader.request = async (path: string, query = ''): Promise<ReadResult> => {
     await acquire();
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;

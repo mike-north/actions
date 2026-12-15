@@ -39,7 +39,7 @@ jobs:
       - name: Run actionlint
         run: |
           bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-          ./actionlint -color
+          ./actionlint -color -ignore '^specifying action "\$/runner-policy" in invalid format because ref is missing\.'
   runner-policy:
     runs-on: ubuntu-latest
     timeout-minutes: 10

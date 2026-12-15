@@ -20,7 +20,7 @@ Use the action as a step with `contents: read` permission:
 - uses: mike-north/actions/runner-policy@<40-char sha> # v0.1.0
 ```
 
-Or call the gate workflow. Its default runner labels are for private repositories; public callers must provide GitHub-hosted labels.
+Or call the gate workflow. Its default runner labels are `["self-hosted","pod-host"]` for private repositories. Public callers must provide GitHub-hosted labels.
 
 ```yaml
 jobs:
@@ -30,14 +30,20 @@ jobs:
       runner-labels: '["ubuntu-latest"]'
 ```
 
-The action inputs are `mode` (auto, private, or public), `require-sha-pins` (off, warn, or error), and `token` (defaults to the GitHub token). The pin input can only tighten the policy. Outputs are `visibility`, `violations`, and `report` (JSON). The workflow accepts `runner-labels`, `mode`, and `require-sha-pins`.
+The action accepts three optional inputs.
 
-Policy exceptions are configured only in `.github/runner-policy.yml` at the pull request or merge group base commit, or at the default branch for other events. Changes to this file take effect after merging. The keys are:
+- `mode` defaults to `auto`. Use `private` or `public` to assert visibility. If GitHub visibility cannot be verified, the action uses the supplied mode and emits a warning.
+- `require-sha-pins` accepts `off`, `warn`, or `error`. Leave it empty to use the configured policy. The input can only tighten that policy.
+- `token` defaults to `${{ github.token }}` and needs `contents: read`.
+
+Outputs are `visibility`, the lint violation count in `violations`, and a compact JSON `report` with the visibility source, runtime result, violations, and warnings. Large reports set `truncated` when findings are omitted. The gate workflow accepts `runner-labels`, `mode`, and `require-sha-pins`.
+
+Policy exceptions are configured only in `.github/runner-policy.yml` at the pull request or merge group base commit, or on the repository’s default branch for other events. Changes to this file take effect after merging. The keys are:
 
 - `hosted-labels`: additional GitHub-hosted labels.
 - `known-labels`: self-hosted labels, replacing the default list.
 - `allow-unresolved`: exceptions as `file.yml:job-id` entries.
-- `require-sha-pins`: off, warn, or error; defaults to warn.
+- `require-sha-pins` sets pin enforcement to `off`, `warn`, or `error`. The default is `warn`.
 
 There are no inputs for loosening policy. A changed workflow runs once before this check can fail it. Manual-run free text inputs are checked at their default values only.
 

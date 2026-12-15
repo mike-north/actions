@@ -13,7 +13,7 @@ export interface LintOptions {
   entryFiles: readonly string[];
   classifyOptions?: ClassifyOptions;
   readRemote?: RemoteReader;
-  unavailable?: 'warn';
+  unavailable?: 'warn' | 'error';
   /** Trusted exceptions; callers are responsible for loading these from base-commit configuration. */
   allowUnresolved?: readonly string[];
   requireShaPins?: 'off' | 'warn' | 'error';
@@ -110,6 +110,10 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (!seen.has(key)) { seen.add(key); target.push(finding); }
   }
   function report(finding: Finding) {
+    if (finding.reason === 'remote-unavailable' && options.unavailable === 'error') {
+      add(result.violations, finding);
+      return;
+    }
     const allowed = ['unresolved-runner', 'remote-unavailable', 'remote-unreadable', 'unresolved-inputs'].includes(finding.reason)
       ? exceptions.filter(e => checkedJobs.some(j => j.file === e.file && j.job === e.job)) : [];
     if (allowed.length) {

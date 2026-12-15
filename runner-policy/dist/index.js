@@ -6343,15 +6343,15 @@ var require_parser = __commonJS({
     var node_process = require("process");
     var cst = require_cst();
     var lexer = require_lexer();
-    function includesToken(list, type) {
-      for (let i = 0; i < list.length; ++i)
-        if (list[i].type === type)
+    function includesToken(list2, type) {
+      for (let i = 0; i < list2.length; ++i)
+        if (list2[i].type === type)
           return true;
       return false;
     }
-    function findNonEmptyIndex(list) {
-      for (let i = 0; i < list.length; ++i) {
-        switch (list[i].type) {
+    function findNonEmptyIndex(list2) {
+      for (let i = 0; i < list2.length; ++i) {
+        switch (list2[i].type) {
           case "space":
           case "comment":
           case "newline":
@@ -7361,247 +7361,99 @@ var require_dist = __commonJS({
 
 // packages/runner-policy/src/action/main.ts
 var import_node_fs = require("node:fs");
+var import_promises = require("node:fs/promises");
 var import_node_crypto = require("node:crypto");
 
-// packages/runner-policy/src/action/run.ts
-var import_yaml3 = __toESM(require_dist(), 1);
-
-// packages/runner-policy/src/references.ts
-var isCommit = (ref) => /^[0-9a-f]{40}$/i.test(ref);
-function validRef(ref) {
-  return !!ref && !ref.includes("${{") && ref !== "@" && !ref.startsWith("/") && !ref.endsWith("/") && !ref.endsWith(".") && !ref.includes("..") && !ref.includes("//") && !ref.includes("@{") && !/[\x00-\x20\x7f ~^:?*\[\\]/.test(ref) && ref.split("/").every((part) => !!part && !part.startsWith(".") && !part.endsWith(".lock"));
-}
-function validRequest(request) {
-  return /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(request.owner) && /^[A-Za-z0-9_.-]+$/.test(request.repo) && request.repo !== "." && request.repo !== ".." && request.path.split("/").every((part) => !!part && part !== "." && part !== "..") && validRef(request.ref);
+// packages/runner-policy/src/annotations.ts
+var data = (value) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+var property = (value) => data(value).replace(/:/g, "%3A").replace(/,/g, "%2C");
+function formatAnnotations(result) {
+  return [["error", result.violations], ["warning", result.warnings]].flatMap(([level, findings]) => findings.map((finding) => `::${level} file=${property(finding.source.file)},line=${finding.source.line},title=${property("Runner policy")}::${data(finding.message)}`));
 }
 
-// packages/runner-policy/src/github-reader.ts
-function createGitHubReader(options = {}) {
-  const base = new URL(options.apiUrl ?? "https://api.github.com");
-  if (base.username || base.password || base.search || base.hash || base.protocol !== "https:" && !(options.apiUrl && base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname))) throw new Error("GitHub API URL must use HTTPS (HTTP is allowed for localhost)");
-  const prefix = base.pathname.replace(/\/$/, "");
-  const fetcher = options.fetch ?? globalThis.fetch;
-  let active = 0;
-  const queue = [];
-  async function acquire() {
-    if (active >= 4) await new Promise((resolve2) => queue.push(resolve2));
-    else active++;
-  }
-  function release() {
-    const next = queue.shift();
-    if (next) next();
-    else active--;
-  }
-  async function cancel(body, signal) {
-    if (!body) return;
-    let onAbort;
-    try {
-      await Promise.race([
-        body.cancel().catch(() => {
-        }),
-        new Promise((resolve2) => {
-          onAbort = () => resolve2();
-          if (signal.aborted) resolve2();
-          else signal.addEventListener("abort", onAbort, { once: true });
-        })
-      ]);
-    } finally {
-      if (onAbort) signal.removeEventListener("abort", onAbort);
+// packages/runner-policy/src/action/reporting.ts
+var reportLimit = 5e5;
+var annotationLimit = 100;
+var summaryLimit = 1e5;
+var summaryRows = 200;
+function escapeCommand(value) {
+  return value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+function redactToken(value, token) {
+  return token ? value.replaceAll(token, "[redacted]") : value;
+}
+function escapeTable(value) {
+  return value.replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, (char) => `&#${char.charCodeAt(0)};`).replace(/[\r\n]/g, " ");
+}
+function reportJson(visibility, runtime, result, token) {
+  const header = JSON.stringify({ ...visibility, runtime }, (_, value) => typeof value === "string" ? redactToken(value, token) : value).slice(0, -1);
+  const envelope = (violations2, warnings2, truncated2) => `${header},"violations":[${violations2}],"warnings":[${warnings2}],"truncated":${truncated2}}`;
+  let remaining = reportLimit - Buffer.byteLength(envelope("", "", false));
+  function collect(findings) {
+    const entries = [];
+    for (const { source, reason, message } of findings) {
+      const entry = JSON.stringify({ source, reason, message }, (_, value) => typeof value === "string" ? redactToken(value, token) : value);
+      const size = Buffer.byteLength(entry) + (entries.length ? 1 : 0);
+      if (size > remaining) break;
+      entries.push(entry);
+      remaining -= size;
     }
+    return entries;
   }
-  async function read(path, query, accept, signal, tagLookup = false, repository, strict = false) {
-    let url = new URL(base);
-    url.pathname = `${prefix}${path}`;
-    url.search = query;
-    const suffix = path.replace(/^\/(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)/, "");
-    for (let redirects = 0; redirects <= 5; redirects++) {
-      if (url.origin !== base.origin) return { status: "not-found" };
-      const headers = { Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
-      if (options.token) headers.Authorization = `Bearer ${options.token}`;
-      const response = await fetcher(url, { headers, redirect: "manual", signal });
-      if (signal.aborted) {
-        await cancel(response.body, signal);
-        return { status: "unavailable" };
-      }
-      if ([301, 302, 303, 307, 308].includes(response.status)) {
-        const location = response.headers.get("location");
-        await cancel(response.body, signal);
-        if (!location || redirects !== 0) return { status: "not-found" };
-        let next;
-        try {
-          next = new URL(location, url);
-        } catch {
-          return { status: "not-found" };
-        }
-        const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/repositories/([0-9]+)${suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
-        const match = expected.exec(next.pathname);
-        if (next.origin !== base.origin || next.username || next.password || next.hash || !match || next.search !== query) return { status: "not-found" };
-        const id = match[1];
-        if (repository) {
-          const pinned = repository.ids.get(repository.key);
-          if (pinned && pinned !== id) return { status: "not-found" };
-          repository.ids.set(repository.key, id);
-        }
-        url = next;
-        continue;
-      }
-      if (!response.ok || !response.body || Number(response.headers.get("content-length")) > 2e6) {
-        await cancel(response.body, signal);
-        if (response.status === 429 || response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"))) return { status: "unavailable" };
-        if (tagLookup && [404, 422].includes(response.status)) return { status: "try-heads" };
-        if (response.status >= 500 || strict && response.status !== 404) return { status: "unavailable" };
-        if (!response.ok || !response.body) return { status: "not-found" };
-        return { status: "too-large" };
-      }
-      const reader2 = response.body.getReader();
-      const abortReader = () => {
-        void reader2.cancel().catch(() => {
-        });
-      };
-      signal.addEventListener("abort", abortReader, { once: true });
-      const chunks = [];
-      let size = 0;
-      try {
-        for (; ; ) {
-          const { done, value } = await reader2.read();
-          if (done) break;
-          size += value.byteLength;
-          if (size > 2e6) {
-            reader2.releaseLock();
-            await cancel(response.body, signal);
-            return { status: "too-large" };
-          }
-          chunks.push(value);
-        }
-      } finally {
-        signal.removeEventListener("abort", abortReader);
-      }
-      const bytes = new Uint8Array(size);
-      let offset = 0;
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.length;
-      }
-      return { status: "found", text: new TextDecoder().decode(bytes), repositoryId: repository && repository.ids.get(repository.key) };
-    }
-    return { status: "not-found" };
+  const violations = collect(result.violations);
+  const warnings = collect(result.warnings);
+  const truncated = violations.length < result.violations.length || warnings.length < result.warnings.length;
+  return envelope(violations.join(","), warnings.join(","), truncated);
+}
+function makeSummary(runtime, violations, omitted, token) {
+  const cell = (value) => escapeTable(redactToken(value, token));
+  let summary = `## Runner policy
+
+${cell(runtime.message)}
+
+| Location | Job chain | Runner |
+| --- | --- | --- |
+`;
+  const footer = (included2) => `
+${violations.length - included2} violations omitted. ${omitted} annotations omitted.
+`;
+  let included = 0;
+  for (const finding of violations.slice(0, summaryRows)) {
+    const location = cell(`${finding.source.file}:${finding.source.line}`);
+    const chain = cell(finding.chain.join(" \u2192 "));
+    const runner = cell(JSON.stringify(finding.runsOn) ?? "");
+    const row = `| ${location} | ${chain} | ${runner} |
+`;
+    if (Buffer.byteLength(summary) + Buffer.byteLength(row) + Buffer.byteLength(footer(included)) > summaryLimit) break;
+    summary += row;
+    included++;
   }
-  function session() {
-    const ids = /* @__PURE__ */ new Map();
-    const commits = /* @__PURE__ */ new Map();
-    const contents = /* @__PURE__ */ new Map();
-    return async (request) => {
-      if (!validRequest(request)) return { status: "not-found" };
-      await acquire();
-      const controller = new AbortController();
-      let timer;
-      try {
-        const operation = async () => {
-          const repoKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}`;
-          const repository = { key: repoKey, ids };
-          const repo = () => ids.has(repoKey) ? `/repositories/${ids.get(repoKey)}` : `/repos/${encodeURIComponent(request.owner)}/${encodeURIComponent(request.repo)}`;
-          let commit = isCommit(request.ref) ? request.ref.toLowerCase() : request.ref;
-          if (!isCommit(commit)) {
-            const key = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}@${request.ref}`;
-            let pending = commits.get(key);
-            if (!pending) {
-              pending = (async () => {
-                const encoded = encodeURIComponent(request.ref);
-                const tag = await read(`${repo()}/commits/tags/${encoded}`, "", "application/vnd.github.sha", controller.signal, true, repository);
-                const resolved2 = tag.status === "try-heads" ? await read(`${repo()}/commits/heads/${encoded}`, "", "application/vnd.github.sha", controller.signal, false, repository) : tag;
-                return resolved2.status === "try-heads" ? { status: "not-found" } : resolved2;
-              })();
-              commits.set(key, pending);
-            }
-            const resolved = await pending;
-            if (resolved.status !== "found") return resolved;
-            commit = resolved.text.trim().toLowerCase();
-            if (!isCommit(commit)) return { status: "not-found" };
-          }
-          const contentKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}/${request.path}@${commit}`;
-          let pendingContent = contents.get(contentKey);
-          if (!pendingContent) {
-            pendingContent = read(`${repo()}/contents/${request.path.split("/").map(encodeURIComponent).join("/")}`, `?ref=${encodeURIComponent(commit)}`, "application/vnd.github.raw+json", controller.signal, false, repository);
-            contents.set(contentKey, pendingContent);
-          }
-          const content = await pendingContent;
-          return content.status === "found" ? { status: "found", text: content.text, commit } : content.status === "try-heads" ? { status: "not-found" } : content;
-        };
-        return await Promise.race([operation(), new Promise((resolve2) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            resolve2({ status: "unavailable" });
-          }, options.timeoutMs ?? 1e4);
-        })]);
-      } catch {
-        return { status: "unavailable" };
-      } finally {
-        if (timer) clearTimeout(timer);
-        release();
-      }
-    };
-  }
-  const reader = (request) => session()(request);
-  reader.request = async (path, query = "") => {
-    await acquire();
-    const controller = new AbortController();
-    let timer;
-    try {
-      const operation = read(path, query, "application/vnd.github+json", controller.signal, false, void 0, true);
-      const result = await Promise.race([operation, new Promise((resolve2) => {
-        timer = setTimeout(() => {
-          controller.abort();
-          resolve2({ status: "unavailable" });
-        }, options.timeoutMs ?? 1e4);
-      })]);
-      return result.status === "try-heads" ? { status: "not-found" } : result;
-    } catch {
-      return { status: "unavailable" };
-    } finally {
-      if (timer) clearTimeout(timer);
-      release();
-    }
-  };
-  reader.forRun = session;
-  return reader;
+  return summary + footer(included);
+}
+function publish(sinks, visibility, runtime, result, token) {
+  sinks.output("violations", String(result.violations.length));
+  sinks.output("report", reportJson(visibility, runtime, result, token));
+  const violations = result.violations.slice(0, annotationLimit);
+  const warnings = result.warnings.slice(0, annotationLimit - violations.length);
+  const redactFinding = (finding) => ({
+    ...finding,
+    source: { ...finding.source, file: redactToken(finding.source.file, token) },
+    message: redactToken(finding.message, token)
+  });
+  const annotations = formatAnnotations({
+    jobs: [],
+    violations: violations.map(redactFinding),
+    warnings: warnings.map(redactFinding)
+  });
+  for (const annotation of annotations) sinks.log(annotation);
+  const omitted = result.violations.length + result.warnings.length - annotations.length;
+  const counts = `${result.violations.length} violations, ${result.warnings.length} warnings.`;
+  sinks.log(`Runner policy: ${counts} ${omitted} annotations omitted.`);
+  sinks.summary(makeSummary(runtime, result.violations, omitted, token));
 }
 
-// packages/runner-policy/src/visibility.ts
-function readVisibility(value) {
-  if (value === null || typeof value !== "object") return void 0;
-  const record4 = value;
-  if (record4.visibility != null) {
-    if (record4.visibility !== "public" && record4.visibility !== "private" && record4.visibility !== "internal") return void 0;
-    if (typeof record4.private === "boolean" && record4.private !== (record4.visibility !== "public")) return void 0;
-    return record4.visibility;
-  }
-  if (typeof record4.private === "boolean") return record4.private ? "private" : "public";
-  return void 0;
-}
-async function resolveVisibility(eventPayload, apiFetcher, options = {}) {
-  const mode = options.mode || "auto";
-  if (!["auto", "private", "public"].includes(mode)) throw new Error(`Invalid mode input: ${mode}`);
-  const repository = eventPayload !== null && typeof eventPayload === "object" ? eventPayload.repository : void 0;
-  let visibility = readVisibility(repository);
-  let source = "event";
-  let cause;
-  if (!visibility && apiFetcher) {
-    try {
-      visibility = readVisibility(await apiFetcher());
-      source = "api";
-    } catch (error) {
-      cause = error;
-    }
-  }
-  if (visibility) {
-    if (mode !== "auto" && mode === "public" !== (visibility === "public")) {
-      throw new Error(`mode: ${mode} contradicts this repository's visibility (${visibility})`);
-    }
-    return { visibility, source };
-  }
-  if (mode === "private" || mode === "public") return { visibility: mode, source: "mode" };
-  throw new Error("Unable to determine repository visibility; set the `mode` input.", { cause });
-}
+// packages/runner-policy/src/lint.ts
+var import_yaml2 = __toESM(require_dist(), 1);
 
 // packages/runner-policy/src/classify.ts
 function classify(runsOn, options = {}) {
@@ -7621,7 +7473,7 @@ function classify(runsOn, options = {}) {
     return { class: "unknown" };
   }
   const normalized = values.map((label) => label.toLowerCase());
-  const inList = (value, list) => list.some((item) => item.toLowerCase() === value);
+  const inList = (value, list2) => list2.some((item) => item.toLowerCase() === value);
   if (normalized.includes("self-hosted") || group !== void 0 && !group.includes("${{") && inList(group.toLowerCase(), options.selfHostedGroups ?? [])) {
     const known = options.knownLabels ?? ["self-hosted", "pod-host", "mthr-ci"];
     return { class: "self-hosted", unknownLabels: values.filter((label) => !inList(label.toLowerCase(), known)) };
@@ -7634,16 +7486,6 @@ function classify(runsOn, options = {}) {
 function isClassAllowed(runnerClass, visibility) {
   return visibility === "public" ? runnerClass === "github-hosted" : (visibility === "private" || visibility === "internal") && runnerClass === "self-hosted";
 }
-
-// packages/runner-policy/src/runtime.ts
-function checkRuntime(environment, visibility) {
-  const runnerClass = environment === "self-hosted" || environment === "github-hosted" ? environment : "unknown";
-  const allowed = isClassAllowed(runnerClass, visibility);
-  return { allowed, message: `Repository visibility ${visibility}; runner environment ${String(environment)}: ${allowed ? "allowed" : "denied"}.` };
-}
-
-// packages/runner-policy/src/lint.ts
-var import_yaml2 = __toESM(require_dist(), 1);
 
 // packages/runner-policy/src/expressions.ts
 var maxStringLength = 65536;
@@ -7843,7 +7685,7 @@ function primitiveText(value) {
   }
   return value === null ? "" : String(value);
 }
-function property(value, key) {
+function property2(value, key) {
   if (uncertainValue(value) || uncertainValue(key) || isPartial(value) || isPartial(key)) return unresolved;
   if (value instanceof NumberWithUncertainText || value === null || typeof value !== "object") return null;
   if (Array.isArray(value)) {
@@ -7962,12 +7804,12 @@ function evaluateExpression(source, scope, charge) {
           invalid = true;
           return unresolved;
         }
-        value = evaluate ? property(value, key) : unresolved;
+        value = evaluate ? property2(value, key) : unresolved;
       } else {
         pos++;
         const key = take("*") ? unresolved : or(evaluate);
         if (!take("]")) invalid = true;
-        value = evaluate ? property(value, key) : unresolved;
+        value = evaluate ? property2(value, key) : unresolved;
       }
     }
     return value;
@@ -8149,8 +7991,8 @@ function expand(raw, inputs, charge) {
   const matrix = normalize(resolved);
   if (!matrix) return { status: "invalid" };
   const { include: rawInclude = [], exclude: rawExclude = [], ...rawAxes } = matrix;
-  const list = (value) => isUnknown(value) ? unresolved : Array.isArray(value) ? value.map((item) => isUnknown(item) ? unresolved : item) : value;
-  const include = list(rawInclude), exclude = list(rawExclude);
+  const list2 = (value) => isUnknown(value) ? unresolved : Array.isArray(value) ? value.map((item) => isUnknown(item) ? unresolved : item) : value;
+  const include = list2(rawInclude), exclude = list2(rawExclude);
   const axes = Object.fromEntries(Object.entries(rawAxes).map(([key, value]) => [key, isUnknown(value) ? unresolved : value]));
   if (include !== unresolved && (!Array.isArray(include) || !include.every((v) => v === unresolved || record(v))) || exclude !== unresolved && (!Array.isArray(exclude) || !exclude.every((v) => v === unresolved || record(v))) || Object.values(axes).some((v) => v !== unresolved && !Array.isArray(v))) return { status: "invalid" };
   const unknownInclude = include === unresolved || Array.isArray(include) && include.includes(unresolved);
@@ -8275,6 +8117,15 @@ function validateYaml(node, aliasTarget, path = [], depth = 0, budget = { nodes:
   }
 }
 
+// packages/runner-policy/src/references.ts
+var isCommit = (ref) => /^[0-9a-f]{40}$/i.test(ref);
+function validRef(ref) {
+  return !!ref && !ref.includes("${{") && ref !== "@" && !ref.startsWith("/") && !ref.endsWith("/") && !ref.endsWith(".") && !ref.includes("..") && !ref.includes("//") && !ref.includes("@{") && !/[\x00-\x20\x7f ~^:?*\[\\]/.test(ref) && ref.split("/").every((part) => !!part && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+function validRequest(request) {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(request.owner) && /^[A-Za-z0-9_.-]+$/.test(request.repo) && request.repo !== "." && request.repo !== ".." && request.path.split("/").every((part) => !!part && part !== "." && part !== "..") && validRef(request.ref);
+}
+
 // packages/runner-policy/src/lint.ts
 var record2 = (v) => v !== null && typeof v === "object" && !Array.isArray(v) && !possibleValues(v);
 var refKey = (ref) => isCommit(ref) ? ref.toLowerCase() : ref;
@@ -8308,7 +8159,7 @@ function couldBeAllowed(value, visibility, options, budget = { remaining: 256 })
     const key = Object.keys(value).find((k) => possibleValues(value[k]) || Array.isArray(value[k]) && value[k].some((item) => possibleValues(item)));
     if (key) {
       const item = value[key];
-      const variants = possibleValues(item) ?? item.flatMap((entry, i, list) => possibleValues(entry)?.map((choice) => list.map((v, j) => i === j ? choice : v)) ?? []);
+      const variants = possibleValues(item) ?? item.flatMap((entry, i, list2) => possibleValues(entry)?.map((choice) => list2.map((v, j) => i === j ? choice : v)) ?? []);
       return variants.some((choice) => couldBeAllowed({ ...value, [key]: choice }, visibility, options, budget));
     }
   }
@@ -8366,6 +8217,10 @@ async function lint(options) {
     }
   }
   function report(finding) {
+    if (finding.reason === "remote-unavailable" && options.unavailable === "error") {
+      add(result.violations, finding);
+      return;
+    }
     const allowed = ["unresolved-runner", "remote-unavailable", "remote-unreadable", "unresolved-inputs"].includes(finding.reason) ? exceptions.filter((e) => checkedJobs.some((j) => j.file === e.file && j.job === e.job)) : [];
     if (allowed.length) {
       allowed.forEach((e) => {
@@ -8767,200 +8622,520 @@ async function lint(options) {
   return result;
 }
 
-// packages/runner-policy/src/annotations.ts
-var data = (value) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-var property2 = (value) => data(value).replace(/:/g, "%3A").replace(/,/g, "%2C");
-function formatAnnotations(result) {
-  return [["error", result.violations], ["warning", result.warnings]].flatMap(([level, findings]) => findings.map((finding) => `::${level} file=${property2(finding.source.file)},line=${finding.source.line},title=${property2("Runner policy")}::${data(finding.message)}`));
+// packages/runner-policy/src/runtime.ts
+function checkRuntime(environment, visibility) {
+  const runnerClass = environment === "self-hosted" || environment === "github-hosted" ? environment : "unknown";
+  const allowed = isClassAllowed(runnerClass, visibility);
+  return { allowed, message: `Repository visibility ${visibility}; runner environment ${String(environment)}: ${allowed ? "allowed" : "denied"}.` };
 }
 
-// packages/runner-policy/src/action/run.ts
-var record3 = (value) => !!value && typeof value === "object" && !Array.isArray(value);
-var escapeCommand = (value) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
-var escapeTable = (value) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\|/g, "&#124;").replace(/[\r\n]/g, " ");
+// packages/runner-policy/src/visibility.ts
+function readVisibility(value) {
+  if (value === null || typeof value !== "object") return void 0;
+  const record3 = value;
+  if (record3.visibility != null) {
+    if (record3.visibility !== "public" && record3.visibility !== "private" && record3.visibility !== "internal") return void 0;
+    if (typeof record3.private === "boolean" && record3.private !== (record3.visibility !== "public")) return void 0;
+    return record3.visibility;
+  }
+  if (typeof record3.private === "boolean") return record3.private ? "private" : "public";
+  return void 0;
+}
+var VisibilityContradiction = class extends Error {
+  constructor(mode, visibility) {
+    super(`mode: ${mode} contradicts this repository's visibility (${visibility})`);
+    this.visibility = visibility;
+  }
+  visibility;
+};
+async function resolveVisibility(eventPayload, apiFetcher, options = {}) {
+  const mode = options.mode || "auto";
+  if (!["auto", "private", "public"].includes(mode)) throw new Error(`Invalid mode input: ${mode}`);
+  const repository = eventPayload !== null && typeof eventPayload === "object" ? eventPayload.repository : void 0;
+  let visibility = readVisibility(repository);
+  let source = "event";
+  let cause;
+  if (!visibility && apiFetcher) {
+    try {
+      visibility = readVisibility(await apiFetcher());
+      source = "api";
+    } catch (error) {
+      cause = error;
+    }
+  }
+  if (visibility) {
+    if (mode !== "auto" && mode === "public" !== (visibility === "public")) {
+      throw new VisibilityContradiction(mode, visibility);
+    }
+    return { visibility, source };
+  }
+  if (mode === "private" || mode === "public") return { visibility: mode, source: "mode" };
+  throw new Error("Unable to determine repository visibility; set the `mode` input.", { cause });
+}
+
+// packages/runner-policy/src/action/config.ts
+var import_yaml3 = __toESM(require_dist(), 1);
+
+// packages/runner-policy/src/action/inputs.ts
+var pinLevels = ["off", "warn", "error"];
+function isPinLevel(value) {
+  return value === "off" || value === "warn" || value === "error";
+}
+function isRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function readInputs(env, event) {
+  if (!isRecord(event)) throw new Error("GITHUB_EVENT_PATH must contain a JSON object");
+  const repoParts = env.GITHUB_REPOSITORY?.split("/");
+  const [owner, repo] = repoParts ?? [];
+  if (repoParts?.length !== 2 || !owner || !repo || !validRequest({ owner, repo, path: "metadata", ref: "main" })) {
+    throw new Error("Missing or malformed GITHUB_REPOSITORY");
+  }
+  const sha = env.GITHUB_SHA;
+  if (!sha || !isCommit(sha)) throw new Error("Missing or malformed GITHUB_SHA");
+  const eventName = env.GITHUB_EVENT_NAME;
+  if (!eventName || !/^[a-z][a-z0-9_]*$/.test(eventName)) throw new Error("Missing or malformed GITHUB_EVENT_NAME");
+  const apiUrl = env.GITHUB_API_URL;
+  if (!apiUrl) throw new Error("Missing GITHUB_API_URL");
+  const environment = env.RUNNER_ENVIRONMENT;
+  if (!environment) throw new Error("Missing RUNNER_ENVIRONMENT");
+  const mode = (env.INPUT_MODE ?? "").trim() || "auto";
+  if (mode !== "auto" && mode !== "private" && mode !== "public") {
+    throw new Error(`Invalid mode input: ${mode}`);
+  }
+  const pins = (env["INPUT_REQUIRE-SHA-PINS"] ?? "").trim();
+  if (pins && !isPinLevel(pins)) throw new Error(`Invalid require-sha-pins input: ${pins}`);
+  const repository = isRecord(event.repository) ? event.repository : {};
+  const pinInput = isPinLevel(pins) ? pins : void 0;
+  return { owner, repo, sha, eventName, event, repository, apiUrl, environment, mode, pins: pinInput };
+}
+
+// packages/runner-policy/src/action/config.ts
+function list(key, value) {
+  if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.trim())) {
+    throw new Error(`Invalid config key ${key}: expected a list of nonempty strings`);
+  }
+  return value;
+}
 function parseConfig(text) {
   const config = { pins: "warn" };
   if (!text.trim()) return config;
   const doc = (0, import_yaml3.parseDocument)(text, { uniqueKeys: false });
   if (doc.errors.length) throw new Error(`Invalid runner-policy config: ${doc.errors[0].message}`);
+  if (doc.contents === null) return config;
   if (!(0, import_yaml3.isMap)(doc.contents)) throw new Error("runner-policy config must be a mapping");
   const invalid = validateYaml(doc.contents, (alias) => alias.resolve(doc));
   if (invalid) throw new Error(`Invalid runner-policy config: ${invalid.message}`);
   const value = doc.toJS();
-  if (!record3(value)) throw new Error("runner-policy config must be a mapping");
   for (const [key, item] of Object.entries(value)) {
-    if (key === "require-sha-pins") {
-      if (item !== "off" && item !== "warn" && item !== "error") throw new Error(`Invalid config key ${key}`);
-      config.pins = item;
-      continue;
-    }
-    if (!["hosted-labels", "known-labels", "allow-unresolved"].includes(key)) throw new Error(`Unknown config key: ${key}`);
-    if (!Array.isArray(item) || item.some((entry) => typeof entry !== "string" || !entry.trim())) throw new Error(`Invalid config key ${key}: expected a list of nonempty strings`);
-    if (key === "hosted-labels") {
-      if (item.some((entry) => entry.trim().toLowerCase() === "self-hosted")) throw new Error("Invalid hosted-labels entry: self-hosted");
-      config.hostedLabels = item;
-    } else if (key === "known-labels") config.knownLabels = item;
-    else {
-      for (const entry of item) if (!/^[^/:]+\.ya?ml:[A-Za-z_][A-Za-z0-9_-]*$/.test(entry) || entry.includes("..")) throw new Error(`Invalid allow-unresolved entry: ${entry}`);
-      config.allowUnresolved = item;
+    switch (key) {
+      case "require-sha-pins":
+        if (!isPinLevel(item)) throw new Error(`Invalid config key ${key}: expected off, warn, or error`);
+        config.pins = item;
+        break;
+      case "hosted-labels":
+        config.hostedLabels = list(key, item);
+        if (config.hostedLabels.some((entry) => entry.trim().toLowerCase() === "self-hosted")) {
+          throw new Error("Invalid hosted-labels entry: self-hosted");
+        }
+        break;
+      case "known-labels":
+        config.knownLabels = list(key, item);
+        break;
+      case "allow-unresolved":
+        config.allowUnresolved = list(key, item);
+        for (const entry of config.allowUnresolved) {
+          if (!/^[^/:\r\n]+\.ya?ml:[A-Za-z_][A-Za-z0-9_-]*$/.test(entry) || entry.includes("..")) {
+            throw new Error(`Invalid allow-unresolved entry: ${entry}`);
+          }
+        }
+        break;
+      default:
+        throw new Error(`Unknown config key: ${key}`);
     }
   }
   return config;
 }
-function baseRef(eventName, event, repository) {
-  let ref;
+async function baseRef({ eventName, event, repository }, github) {
+  let sha;
   if (/^pull_request(?:_|$)/.test(eventName)) {
     const pr = event.pull_request;
-    ref = record3(pr) && record3(pr.base) ? pr.base.sha : void 0;
+    sha = isRecord(pr) && isRecord(pr.base) ? pr.base.sha : void 0;
   } else if (eventName === "merge_group") {
-    ref = record3(event.merge_group) ? event.merge_group.base_sha : void 0;
-  } else ref = repository.default_branch;
-  if (typeof ref !== "string" || !ref.trim()) throw new Error("Unable to determine trusted base ref for runner-policy config");
-  if ((eventName.startsWith("pull_request") || eventName === "merge_group") && !/^[a-f0-9]{40}$/i.test(ref)) throw new Error("Invalid trusted base commit SHA");
-  return ref;
+    sha = isRecord(event.merge_group) ? event.merge_group.base_sha : void 0;
+  } else {
+    const validBranch = (branch2) => typeof branch2 === "string" && validRef(branch2);
+    const branch = validBranch(repository.default_branch) ? repository.default_branch : (await github.getMetadata()).default_branch;
+    if (!validBranch(branch)) throw new Error("Unable to determine the default branch for runner-policy config");
+    return `refs/heads/${branch}`;
+  }
+  if (typeof sha !== "string" || !isCommit(sha)) throw new Error("Missing or invalid trusted base commit SHA for runner-policy config");
+  return sha;
 }
-function reportJson(visibility, source, runtime, result) {
-  const compact = (list) => list.map(({ source: location, reason, message }) => ({ source: location, reason, message }));
-  const report = { visibility, source, runtime, violations: compact(result.violations), warnings: compact(result.warnings), truncated: false };
-  while (Buffer.byteLength(JSON.stringify(report)) > 5e5 && (report.violations.length || report.warnings.length)) {
-    report.truncated = true;
-    if (report.warnings.length >= report.violations.length) report.warnings.pop();
-    else report.violations.pop();
-  }
-  return JSON.stringify(report);
-}
-async function run(deps) {
-  const { env, log, output } = deps;
-  const mode = (env.INPUT_MODE ?? "").trim() || "auto";
-  const pinInput = (env["INPUT_REQUIRE-SHA-PINS"] ?? "").trim();
-  const token = (env.INPUT_TOKEN ?? "").trim();
-  if (!["auto", "private", "public"].includes(mode)) throw new Error(`Invalid mode input: ${mode}`);
-  if (pinInput && !["off", "warn", "error"].includes(pinInput)) throw new Error(`Invalid require-sha-pins input: ${pinInput}`);
-  const repo = env.GITHUB_REPOSITORY?.match(/^([A-Za-z0-9-]+)\/([A-Za-z0-9_.-]+)$/);
-  const sha = env.GITHUB_SHA;
-  const eventName = env.GITHUB_EVENT_NAME;
-  if (!repo || !sha || !/^[a-f0-9]{40}$/i.test(sha) || !eventName || !env.GITHUB_API_URL || !env.RUNNER_ENVIRONMENT || !record3(deps.event)) throw new Error("Missing or malformed GitHub event, repository, SHA, event name, API URL, or runner environment");
-  const owner = repo[1];
-  const name = repo[2];
-  const reader = createGitHubReader({ token, apiUrl: env.GITHUB_API_URL, fetch: deps.fetch });
-  const api = reader.request;
-  const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
-  let metadata;
-  async function getMetadata() {
-    if (metadata) return metadata;
-    const response = await api(repoPath);
-    if (response.status !== "found") throw new Error("Repository metadata could not be read");
-    const data2 = JSON.parse(response.text);
-    if (!record3(data2)) throw new Error("Invalid repository metadata");
-    metadata = data2;
-    return data2;
-  }
-  const visibility = await resolveVisibility(deps.event, getMetadata, { mode });
-  output("visibility", visibility.visibility);
-  if (visibility.source === "mode") log("::warning::Repository visibility could not be verified; using mode input.");
-  const runtime = checkRuntime(env.RUNNER_ENVIRONMENT, visibility.visibility);
-  if (!runtime.allowed) log(`::error::${escapeCommand(runtime.message)}`);
-  const eventRepository = record3(deps.event.repository) ? deps.event.repository : {};
-  let baseRepository = eventRepository;
-  if (!eventName.startsWith("pull_request") && eventName !== "merge_group" && typeof eventRepository.default_branch !== "string") baseRepository = await getMetadata();
-  const base = baseRef(eventName, deps.event, baseRepository);
-  const configPath = ".github/runner-policy.yml";
-  const configResponse = await api(`${repoPath}/contents/${configPath}`, `?ref=${encodeURIComponent(base)}`);
-  if (configResponse.status !== "found" && configResponse.status !== "not-found") throw new Error("Unable to read base runner-policy config");
-  let configText = "";
-  if (configResponse.status === "found") {
-    const data2 = JSON.parse(configResponse.text);
-    if (!record3(data2) || data2.encoding !== "base64" || typeof data2.content !== "string") throw new Error("Invalid base runner-policy config response");
-    configText = Buffer.from(data2.content, "base64").toString("utf8");
-  }
-  const config = parseConfig(configText);
-  const head = await api(`${repoPath}/contents/${configPath}`, `?ref=${encodeURIComponent(sha)}`);
-  if (head.status === "found" || head.status === "not-found") {
-    try {
-      let headText = "";
-      if (head.status === "found") {
-        const data2 = JSON.parse(head.text);
-        if (!record3(data2) || data2.encoding !== "base64" || typeof data2.content !== "string") throw new Error("Invalid content");
-        headText = Buffer.from(data2.content, "base64").toString("utf8");
-      }
-      if (headText !== configText || head.status === "found" !== (configResponse.status === "found")) log("::notice::Changes to .github/runner-policy.yml take effect after they are merged.");
-    } catch {
+async function loadConfig(inputs, github, log) {
+  const ref = await baseRef(inputs, github);
+  const base = await github.readConfig(ref);
+  const config = parseConfig(base ?? "");
+  const pins = inputs.pins;
+  if (pins) {
+    if (pinLevels.indexOf(pins) < pinLevels.indexOf(config.pins)) {
+      log("::notice::The require-sha-pins input cannot loosen the base policy and was ignored.");
+    } else {
+      config.pins = pins;
     }
   }
-  const levels = ["off", "warn", "error"];
-  if (pinInput) {
-    if (levels.indexOf(pinInput) < levels.indexOf(config.pins)) log("::notice::The require-sha-pins input cannot loosen the base policy and was ignored.");
-    else config.pins = pinInput;
+  const head = await github.readConfig(inputs.sha).then((text) => ({ text }), () => void 0);
+  if (head && head.text !== base) {
+    log("::notice::Changes to .github/runner-policy.yml take effect after they are merged.");
   }
-  const listing = await api(`${repoPath}/contents/.github/workflows`, `?ref=${encodeURIComponent(sha)}`);
-  let files = [];
-  if (listing.status === "not-found") {
-    const commit = await api(`${repoPath}/commits/${sha}`);
-    if (commit.status !== "found") throw new Error("Commit is unreadable; the token needs contents: read");
-  } else {
-    if (listing.status !== "found") throw new Error("Workflow directory could not be read; the token needs contents: read");
-    const entries = JSON.parse(listing.text);
-    if (!Array.isArray(entries)) throw new Error("Invalid workflow directory listing");
-    if (entries.length >= 1e3) throw new Error("Workflow directory listing reached the 1000 entry limit");
-    files = entries.filter((item) => record3(item) && (item.type === "file" || item.type === "symlink") && typeof item.name === "string" && /^[^/]+\.ya?ml$/.test(item.name)).map((item) => `.github/workflows/${item.name}`).sort();
+  return config;
+}
+
+// packages/runner-policy/src/github-reader.ts
+function createGitHubReader(options = {}) {
+  const base = new URL(options.apiUrl ?? "https://api.github.com");
+  if (base.username || base.password || base.search || base.hash || base.protocol !== "https:" && !(options.apiUrl && base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname))) throw new Error("GitHub API URL must use HTTPS (HTTP is allowed for localhost)");
+  const prefix = base.pathname.replace(/\/$/, "");
+  const fetcher = options.fetch ?? globalThis.fetch;
+  let active = 0;
+  const queue = [];
+  async function acquire() {
+    if (active >= 4) await new Promise((resolve2) => queue.push(resolve2));
+    else active++;
   }
-  const readFile = async (path) => {
-    const response = await reader({ owner, repo: name, path, ref: sha });
-    return response.status === "found" ? response.text : void 0;
+  function release() {
+    const next = queue.shift();
+    if (next) next();
+    else active--;
+  }
+  async function cancel(body, signal) {
+    if (!body) return;
+    let onAbort;
+    try {
+      await Promise.race([
+        body.cancel().catch(() => {
+        }),
+        new Promise((resolve2) => {
+          onAbort = () => resolve2();
+          if (signal.aborted) resolve2();
+          else signal.addEventListener("abort", onAbort, { once: true });
+        })
+      ]);
+    } finally {
+      if (onAbort) signal.removeEventListener("abort", onAbort);
+    }
+  }
+  async function read(path, query, accept, signal, tagLookup = false, repository, strict = false) {
+    let url = new URL(base);
+    url.pathname = `${prefix}${path}`;
+    url.search = query;
+    const suffix = path.replace(/^\/(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)/, "");
+    const invalidRedirect = { status: strict ? "unavailable" : "not-found" };
+    for (let redirects = 0; redirects < 2; redirects++) {
+      if (url.origin !== base.origin) return invalidRedirect;
+      const headers = { Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
+      if (options.token) headers.Authorization = `Bearer ${options.token}`;
+      const response = await fetcher(url, { headers, redirect: "manual", signal });
+      if (signal.aborted) {
+        await cancel(response.body, signal);
+        return { status: "unavailable" };
+      }
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get("location");
+        await cancel(response.body, signal);
+        if (!location || redirects !== 0) return invalidRedirect;
+        let next;
+        try {
+          next = new URL(location, url);
+        } catch {
+          return invalidRedirect;
+        }
+        const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/repositories/([0-9]+)${suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+        const match = expected.exec(next.pathname);
+        if (next.origin !== base.origin || next.username || next.password || next.hash || !match || next.search !== query) return invalidRedirect;
+        const id = match[1];
+        if (repository) {
+          const pinned = repository.ids.get(repository.key);
+          if (pinned && pinned !== id) return invalidRedirect;
+          repository.ids.set(repository.key, id);
+        }
+        url = next;
+        continue;
+      }
+      if (!response.ok || !response.body || Number(response.headers.get("content-length")) > 2e6) {
+        await cancel(response.body, signal);
+        if (response.status === 429 || response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"))) return { status: "unavailable" };
+        if (tagLookup && [404, 422].includes(response.status)) return { status: "try-heads" };
+        if (response.status >= 500 || strict && response.status !== 404) return { status: "unavailable" };
+        if (!response.ok || !response.body) return { status: "not-found" };
+        return { status: "too-large" };
+      }
+      const reader2 = response.body.getReader();
+      const abortReader = () => {
+        void reader2.cancel().catch(() => {
+        });
+      };
+      signal.addEventListener("abort", abortReader, { once: true });
+      const chunks = [];
+      let size = 0;
+      try {
+        for (; ; ) {
+          const { done, value } = await reader2.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > 2e6) {
+            reader2.releaseLock();
+            await cancel(response.body, signal);
+            return { status: "too-large" };
+          }
+          chunks.push(value);
+        }
+      } finally {
+        signal.removeEventListener("abort", abortReader);
+      }
+      if (signal.aborted) return { status: "unavailable" };
+      const bytes = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+      }
+      return { status: "found", text: new TextDecoder().decode(bytes), repositoryId: repository && repository.ids.get(repository.key) };
+    }
+    return invalidRedirect;
+  }
+  function session() {
+    const ids = /* @__PURE__ */ new Map();
+    const commits = /* @__PURE__ */ new Map();
+    const contents = /* @__PURE__ */ new Map();
+    return async (request) => {
+      if (!validRequest(request)) return { status: "not-found" };
+      await acquire();
+      const controller = new AbortController();
+      let timer;
+      try {
+        const operation = async () => {
+          const repoKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}`;
+          const repository = { key: repoKey, ids };
+          const repo = () => ids.has(repoKey) ? `/repositories/${ids.get(repoKey)}` : `/repos/${encodeURIComponent(request.owner)}/${encodeURIComponent(request.repo)}`;
+          let commit = isCommit(request.ref) ? request.ref.toLowerCase() : request.ref;
+          if (!isCommit(commit)) {
+            const key = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}@${request.ref}`;
+            let pending = commits.get(key);
+            if (!pending) {
+              pending = (async () => {
+                const encoded = encodeURIComponent(request.ref);
+                const tag = await read(`${repo()}/commits/tags/${encoded}`, "", "application/vnd.github.sha", controller.signal, true, repository);
+                const resolved2 = tag.status === "try-heads" ? await read(`${repo()}/commits/heads/${encoded}`, "", "application/vnd.github.sha", controller.signal, false, repository) : tag;
+                return resolved2.status === "try-heads" ? { status: "not-found" } : resolved2;
+              })();
+              commits.set(key, pending);
+            }
+            const resolved = await pending;
+            if (resolved.status !== "found") return resolved;
+            commit = resolved.text.trim().toLowerCase();
+            if (!isCommit(commit)) return { status: "not-found" };
+          }
+          const contentKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}/${request.path}@${commit}`;
+          let pendingContent = contents.get(contentKey);
+          if (!pendingContent) {
+            pendingContent = read(`${repo()}/contents/${request.path.split("/").map(encodeURIComponent).join("/")}`, `?ref=${encodeURIComponent(commit)}`, "application/vnd.github.raw+json", controller.signal, false, repository);
+            contents.set(contentKey, pendingContent);
+          }
+          const content = await pendingContent;
+          return content.status === "found" ? { status: "found", text: content.text, commit } : content.status === "try-heads" ? { status: "not-found" } : content;
+        };
+        return await Promise.race([operation(), new Promise((resolve2) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve2({ status: "unavailable" });
+          }, options.timeoutMs ?? 1e4);
+        })]);
+      } catch {
+        return { status: "unavailable" };
+      } finally {
+        if (timer) clearTimeout(timer);
+        release();
+      }
+    };
+  }
+  const reader = (request) => session()(request);
+  reader.request = async (path, query = "") => {
+    await acquire();
+    const controller = new AbortController();
+    let timer;
+    try {
+      const operation = read(path, query, "application/vnd.github+json", controller.signal, false, void 0, true);
+      const result = await Promise.race([operation, new Promise((resolve2) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          resolve2({ status: "unavailable" });
+        }, options.timeoutMs ?? 1e4);
+      })]);
+      return result.status === "try-heads" ? { status: "not-found" } : result;
+    } catch {
+      return { status: "unavailable" };
+    } finally {
+      if (timer) clearTimeout(timer);
+      release();
+    }
   };
-  const result = await lint({ visibility: visibility.visibility, entryFiles: files, readFile, readRemote: reader, classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels }, allowUnresolved: config.allowUnresolved, requireShaPins: config.pins });
-  output("violations", String(result.violations.length));
-  output("report", reportJson(visibility.visibility, visibility.source, runtime, result));
-  const annotations = formatAnnotations(result);
-  for (const annotation of annotations.slice(0, 100)) log(annotation);
-  log(`Runner policy: ${result.violations.length} violations, ${result.warnings.length} warnings. ${Math.max(0, annotations.length - 100)} annotations omitted.`);
-  const rows = result.violations.slice(0, 200).map((finding) => `| ${escapeTable(`${finding.source.file}:${finding.source.line}`)} | ${escapeTable(finding.chain.join(" \u2192 "))} | ${escapeTable(JSON.stringify(finding.runsOn))} |`);
-  let summary = `## Runner policy
+  reader.forRun = session;
+  return reader;
+}
 
-${escapeTable(runtime.message)}
-
-| Location | Job chain | Runner |
-| --- | --- | --- |
-`;
-  let included = 0;
-  for (const row of rows) {
-    if (summary.length + row.length > 1e5) break;
-    summary += `${row}
-`;
-    included++;
+// packages/runner-policy/src/action/github.ts
+var configPath = "/contents/.github/runner-policy.yml";
+function createRepositoryAccess(inputs, token, fetcher) {
+  const { owner, repo, sha, apiUrl } = inputs;
+  const reader = createGitHubReader({ token, apiUrl, fetch: fetcher });
+  const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
+  const query = (ref) => `?ref=${encodeURIComponent(ref)}`;
+  const request = (path, ref) => reader.request(repoPath + path, ref ? query(ref) : "");
+  async function readMetadata() {
+    const response = await request("");
+    if (response.status !== "found") throw new Error("Repository metadata could not be read");
+    const data2 = JSON.parse(response.text);
+    if (!isRecord(data2)) throw new Error("Invalid repository metadata");
+    return data2;
   }
-  summary += `
-${result.violations.length - included} violations omitted. ${Math.max(0, annotations.length - 100)} annotations omitted.
-`;
-  deps.summary(summary);
-  return runtime.allowed && result.violations.length === 0 ? 0 : 1;
+  let metadata;
+  return {
+    getMetadata: () => metadata ??= readMetadata(),
+    async readConfig(ref) {
+      const response = await request(configPath, ref);
+      if (response.status === "not-found") return void 0;
+      if (response.status !== "found") throw new Error("Unable to read runner-policy config");
+      const data2 = JSON.parse(response.text);
+      if (!isRecord(data2) || data2.encoding !== "base64" || typeof data2.content !== "string") {
+        throw new Error("Invalid runner-policy config response");
+      }
+      const encoded = data2.content.replace(/[\r\n]/g, "");
+      const bytes = Buffer.from(encoded, "base64");
+      if (bytes.toString("base64") !== encoded) throw new Error("Invalid runner-policy config base64 content");
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    },
+    async listWorkflows() {
+      const response = await request("/contents/.github/workflows", sha);
+      if (response.status === "not-found") {
+        const commit = await request(`/commits/${sha}`);
+        if (commit.status !== "found") throw new Error("Commit is unreadable; the token needs contents: read");
+        return [];
+      }
+      if (response.status !== "found") throw new Error("Workflow directory could not be read; the token needs contents: read");
+      return workflowFiles(JSON.parse(response.text));
+    },
+    async readWorkflow(path) {
+      const response = await reader({ owner, repo, path, ref: sha });
+      return response.status === "found" ? response.text : void 0;
+    },
+    reader
+  };
+}
+function workflowFiles(listing) {
+  if (!Array.isArray(listing)) throw new Error("Invalid workflow directory listing");
+  if (listing.length >= 1e3) throw new Error("Workflow directory listing reached the 1000 entry limit");
+  const files = [];
+  for (const entry of listing) {
+    if (!isRecord(entry) || typeof entry.name !== "string" || typeof entry.type !== "string") {
+      throw new Error("Invalid workflow directory entry");
+    }
+    if ((entry.type === "file" || entry.type === "symlink") && /^[^/]+\.ya?ml$/.test(entry.name)) {
+      files.push(`.github/workflows/${entry.name}`);
+    }
+  }
+  return files.sort();
+}
+
+// packages/runner-policy/src/action/run.ts
+async function run(deps) {
+  const token = (deps.env.INPUT_TOKEN ?? "").trim();
+  const log = (line) => deps.log(redactToken(line, token));
+  try {
+    const inputs = readInputs(deps.env, deps.event);
+    const github = createRepositoryAccess(inputs, token, deps.fetch);
+    const visibility = await resolveVisibility(inputs.event, github.getMetadata, { mode: inputs.mode });
+    deps.output("visibility", visibility.visibility);
+    if (visibility.source === "mode") {
+      log("::warning::Repository visibility could not be verified; using mode input.");
+    }
+    const runtime = checkRuntime(inputs.environment, visibility.visibility);
+    if (!runtime.allowed) log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
+    const config = await loadConfig(inputs, github, log);
+    const entryFiles = await github.listWorkflows();
+    const result = await lint({
+      visibility: visibility.visibility,
+      entryFiles,
+      readFile: github.readWorkflow,
+      readRemote: github.reader,
+      classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels },
+      allowUnresolved: config.allowUnresolved,
+      requireShaPins: config.pins,
+      unavailable: "error"
+    });
+    publish({ ...deps, log }, visibility, runtime, result, token);
+    return runtime.allowed && result.violations.length === 0 ? 0 : 1;
+  } catch (error) {
+    if (error instanceof VisibilityContradiction) deps.output("visibility", error.visibility);
+    const message = error instanceof Error ? error.message : "Unknown error";
+    log(`::error::${escapeCommand(redactToken(message, token))}`);
+    return 1;
+  }
 }
 
 // packages/runner-policy/src/action/main.ts
+async function readEvent(path) {
+  if (!path) throw new Error("Missing GITHUB_EVENT_PATH");
+  const eventLimit = 2e6;
+  const buffer = Buffer.alloc(eventLimit + 1);
+  const file = await (0, import_promises.open)(path, "r");
+  let size = 0;
+  try {
+    while (size < buffer.length) {
+      const { bytesRead } = await file.read(buffer, size, buffer.length - size, null);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+  } finally {
+    await file.close();
+  }
+  if (size > eventLimit) throw new Error("Oversized GITHUB_EVENT_PATH payload");
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size)));
+  } catch {
+    throw new Error("Malformed JSON in GITHUB_EVENT_PATH");
+  }
+}
+function writeOutput(name, value) {
+  const path = process.env.GITHUB_OUTPUT;
+  if (!path) throw new Error("Missing GITHUB_OUTPUT");
+  const delimiter = `runner_policy_${(0, import_node_crypto.randomUUID)()}`;
+  (0, import_node_fs.appendFileSync)(path, `${name}<<${delimiter}
+${value}
+${delimiter}
+`);
+}
 async function main() {
   const timer = setTimeout(() => {
     console.log("::error::Runner policy timed out");
     process.exit(1);
   }, 3e5);
   try {
-    const path = process.env.GITHUB_EVENT_PATH;
-    if (!path || (0, import_node_fs.statSync)(path).size > 2e6) throw new Error("Missing or oversized GITHUB_EVENT_PATH");
-    const event = JSON.parse((0, import_node_fs.readFileSync)(path, "utf8"));
-    const code = await run({ env: process.env, event, fetch: globalThis.fetch, log: console.log, output(name, value) {
-      const output = process.env.GITHUB_OUTPUT;
-      if (!output) throw new Error("Missing GITHUB_OUTPUT");
-      const delimiter = `runner_policy_${(0, import_node_crypto.randomUUID)()}`;
-      (0, import_node_fs.appendFileSync)(output, `${name}<<${delimiter}
-${value}
-${delimiter}
-`);
-    }, summary(text) {
-      if (process.env.GITHUB_STEP_SUMMARY) (0, import_node_fs.appendFileSync)(process.env.GITHUB_STEP_SUMMARY, text);
-    } });
-    process.exitCode = code;
+    process.exitCode = await run({
+      env: process.env,
+      event: await readEvent(process.env.GITHUB_EVENT_PATH),
+      fetch: globalThis.fetch,
+      log: console.log,
+      output: writeOutput,
+      summary(text) {
+        const path = process.env.GITHUB_STEP_SUMMARY;
+        if (path) (0, import_node_fs.appendFileSync)(path, text);
+      }
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unknown error";
-    console.log(`::error::${message.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A")}`);
+    const token = (process.env.INPUT_TOKEN ?? "").trim();
+    console.log(`::error::${escapeCommand(redactToken(message, token))}`);
     process.exitCode = 1;
   } finally {
     clearTimeout(timer);
