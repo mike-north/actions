@@ -10,11 +10,13 @@ function jsonNumber(token: string): boolean {
   const value = Number(token);
   if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return false;
   const canonical = (text: string): string => {
-    const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text)!;
-    const digits = (match[2]! + (match[3] ?? '')).replace(/^0+/, '').replace(/0+$/, '');
-    if (!digits) return '0';
-    const trailing = (match[2]! + (match[3] ?? '')).match(/0*$/)![0].length;
-    return `${match[1]}${digits}e${Number(match[4] ?? 0) - (match[3]?.length ?? 0) + trailing}`;
+    const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text)!;
+    const mantissa = (match[2]! + (match[3] ?? '')).replace(/^0+/, '');
+    if (!mantissa) return '0';
+    let end = mantissa.length;
+    while (mantissa[end - 1] === '0') end--;
+    const exponent = Number(match[4] ?? 0) - (match[3]?.length ?? 0) + mantissa.length - end;
+    return `${match[1] === '-' ? '-' : ''}${mantissa.slice(0, end)}e${exponent}`;
   };
   return canonical(token) === canonical(String(value));
 }
@@ -70,70 +72,180 @@ export const partialPrefix = (value: PartialString): string => value[partialKey]
 const partial = (prefix: string): PartialString => ({ [partialKey]: prefix });
 type Scope = { inputs: unknown; matrix: unknown };
 
+const knownTruthy = Symbol('knownTruthy');
+const knownFalsy = Symbol('knownFalsy');
+const uncertainValue = (value: unknown): boolean => value === unresolved || value === knownTruthy || value === knownFalsy;
+
+// Retain precision information until an operation actually needs the number as text.
+class NumberWithUncertainText {
+  constructor(readonly value: number) {}
+}
+
+const unwrapNumber = (value: unknown): unknown => value instanceof NumberWithUncertainText ? value.value : value;
+
 function truthiness(value: unknown): boolean | typeof unresolved {
+  if (value === knownTruthy) return true;
+  if (value === knownFalsy) return false;
   if (value === unresolved) return unresolved;
   if (isPartial(value)) return partialPrefix(value) ? true : unresolved;
-  return value !== null && value !== false && value !== 0 && value !== '' && !(typeof value === 'number' && Number.isNaN(value));
+  value = unwrapNumber(value);
+  return value !== null && value !== false && value !== 0 && value !== '' && !Number.isNaN(value);
+}
+
+const decimalNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const radixNumber = /^0(?:x[\da-fA-F]+|o[0-7]+)$/;
+
+function parseNumber(text: string): number {
+  const token = text.replace(/^[\p{Z}\x09-\x0d\x85]+|[\p{Z}\x09-\x0d\x85]+$/gu, '');
+  if (radixNumber.test(token)) {
+    const value = Number(token);
+    // The prefixed forms are signed 32-bit values written in two's complement.
+    return value <= 0xffffffff ? value | 0 : NaN;
+  }
+  const decimal = token.replace(/\0+$/, '');
+  if (decimalNumber.test(decimal)) return Number(decimal);
+  if (/^[+-]?infinity$/i.test(token)) return token.startsWith('-') ? -Infinity : Infinity;
+  return token === '' ? 0 : NaN;
 }
 
 function numericValue(value: unknown): number | typeof unresolved {
+  if (uncertainValue(value)) return unresolved;
   if (isPartial(value)) {
     const prefix = partialPrefix(value).toLowerCase();
-    return /^[a-z]/.test(prefix) && !'infinity'.startsWith(prefix) && !'nan'.startsWith(prefix) ? NaN : unresolved;
+    if (!/^[a-z]/.test(prefix) || 'infinity'.startsWith(prefix) || parseNumber(prefix) === Infinity || 'nan'.startsWith(prefix)) return unresolved;
+    return NaN;
   }
+  value = unwrapNumber(value);
   if (value === null) return 0;
   if (typeof value === 'boolean') return value ? 1 : 0;
   if (typeof value === 'number') return value;
-  if (typeof value !== 'string') return unresolved;
-  if (value === '') return 0;
-  if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value);
-  if (/^[a-z]/i.test(value) && !/^(infinity|nan)$/i.test(value)) return NaN;
-  return unresolved;
+  return typeof value === 'string' ? parseNumber(value) : NaN;
+}
+
+function ordinalUpper(text: string): string {
+  if (asciiKey(text)) return text.toUpperCase();
+  return Array.from(text, char => {
+    const upper = char.toUpperCase();
+    // Ordinal casing uses single-code-point mappings and keeps ASCII distinct.
+    if (asciiKey(upper)) return asciiKey(char) ? upper : char;
+    if (Array.from(upper).length === 1) return upper;
+    const code = char.codePointAt(0)!;
+    // Greek lowercase letters with ypogegrammeni have single-code-point capitals.
+    if (code >= 0x1f80 && code <= 0x1fa7 && (code & 8) === 0) return String.fromCodePoint(code + 8);
+    return ({ 'ᾳ': 'ᾼ', 'ῃ': 'ῌ', 'ῳ': 'ῼ' } as Record<string, string>)[char] ?? char;
+  }).join('');
+}
+
+const collection = (value: unknown): boolean => value !== null && typeof value === 'object' && !isPartial(value);
+
+function stringPrefix(value: unknown): string | undefined {
+  if (isPartial(value)) return ordinalUpper(partialPrefix(value));
+  return typeof value === 'string' ? ordinalUpper(value) : undefined;
 }
 
 function equal(left: unknown, right: unknown): boolean | typeof unresolved {
-  const leftString = isPartial(left) ? partialPrefix(left).toLowerCase() : typeof left === 'string' ? left.toLowerCase() : undefined;
-  const rightString = isPartial(right) ? partialPrefix(right).toLowerCase() : typeof right === 'string' ? right.toLowerCase() : undefined;
+  if (uncertainValue(left) || uncertainValue(right)) return unresolved;
+  left = unwrapNumber(left);
+  right = unwrapNumber(right);
+  if (typeof left === 'string' && typeof right === 'string') return ordinalUpper(left) === ordinalUpper(right);
+  if (collection(left) || collection(right)) return left === right;
+  const leftString = stringPrefix(left);
+  const rightString = stringPrefix(right);
   if (leftString !== undefined && rightString !== undefined) {
-    if (isPartial(left) || isPartial(right)) {
-      const compatible = isPartial(left) && rightString.startsWith(leftString) || isPartial(right) && leftString.startsWith(rightString);
-      return compatible ? unresolved : false;
-    }
-    return leftString === rightString;
+    const compatible = isPartial(left) && rightString.startsWith(leftString) || isPartial(right) && leftString.startsWith(rightString);
+    return compatible ? unresolved : false;
   }
-  if (left === unresolved || right === unresolved) return unresolved;
-  if (left === null && right === null) return true;
-  if ((typeof left === 'number' || typeof left === 'boolean') && typeof left === typeof right) return left === right;
   const a = numericValue(left);
   const b = numericValue(right);
   return a === unresolved || b === unresolved ? unresolved : a === b;
 }
 
-function numericLiteral(token: string): unknown {
-  if (/e/i.test(token)) {
-    const value = Number(token);
-    if (!jsonNumber(token) || !Number.isFinite(value)) return unresolved;
-    if (Number.isSafeInteger(value)) return value;
-    const expanded = value.toString();
-    return /e/i.test(expanded) ? unresolved : numericLiteral(expanded);
+function ordered(left: unknown, right: unknown, op: string): boolean | typeof unresolved {
+  if (uncertainValue(left) || uncertainValue(right)) return unresolved;
+  if (op === '<=' || op === '>=') {
+    if (equal(left, right) === true) return true;
   }
-  return certainDecimal(token) ? Number(token) : unresolved;
+  left = unwrapNumber(left);
+  right = unwrapNumber(right);
+  if (collection(left) || collection(right)) return false;
+  if (isPartial(left) || isPartial(right)) return unresolved;
+  const less = op.startsWith('<');
+  if (typeof left === 'string' && typeof right === 'string') {
+    if (!asciiKey(left) || !asciiKey(right)) return unresolved;
+    const a = left.toUpperCase();
+    const b = right.toUpperCase();
+    return less ? a < b : a > b;
+  }
+  const a = numericValue(left);
+  const b = numericValue(right);
+  if (a === unresolved || b === unresolved) return unresolved;
+  return less ? a < b : a > b;
+}
+
+function numericLiteral(token: string, value: number): number | NumberWithUncertainText {
+  if (!Number.isFinite(value) || radixNumber.test(token) || jsonNumber(token.replace(/\0+$/, ''))) return value;
+  return new NumberWithUncertainText(value);
+}
+
+function primitiveText(value: unknown): string | typeof unresolved {
+  if (value instanceof NumberWithUncertainText) return unresolved;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    const magnitude = Math.abs(value);
+    if (Object.is(value, -0) || magnitude >= 1e15 || magnitude !== 0 && magnitude < 1e-4 || Number(value.toPrecision(15)) !== value) return unresolved;
+  }
+  return value === null ? '' : String(value);
+}
+
+function property(value: unknown, key: unknown): unknown {
+  if (uncertainValue(value) || uncertainValue(key) || isPartial(value) || isPartial(key)) return unresolved;
+  if (value instanceof NumberWithUncertainText || value === null || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    const number = numericValue(key);
+    if (number === unresolved) return unresolved;
+    const index = Math.floor(number);
+    return index >= 0 && index <= 0x7fffffff && index < value.length ? (value[index] ?? null) : null;
+  }
+  if (collection(unwrapNumber(key))) return null;
+  const text = primitiveText(key);
+  if (text === unresolved) return unresolved;
+  const obj = value as Record<string, unknown>;
+  const folded = ordinalUpper(text);
+  const found = Object.keys(obj).find(k => ordinalUpper(k) === folded);
+  return found === undefined ? null : obj[found];
 }
 
 export function expression(source: string, scope: Scope, charge: (amount: number) => void = () => {}): unknown {
+  return unwrapNumber(evaluateExpression(source, scope, charge));
+}
+
+function evaluateExpression(source: string, scope: Scope, charge: (amount: number) => void): unknown {
   if (source.length > maxStringLength) return unresolved;
-  const lexer = /\s*(?:'((?:''|[^'])*)'|(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)|([a-z_][\w-]*)|(==|!=|<=|>=|[!<>]|\|\||&&|[().,\[\]]))/giy;
+  const whitespace = /[\p{Z}\x09-\x0d\x85]*/uy;
+  const lexer = /'(?:''|[^'])*'|[a-zA-Z_][\w-]*|==|!=|<=|>=|[!<>]|\|\||&&|[().,\[\]*]/y;
+  const numberToken = /[^\p{Z}\x09-\x0d\x85()[\],!<>=&|]+/uy;
   const parts: string[] = [];
   let cursor = 0;
   while (cursor < source.length) {
-    lexer.lastIndex = cursor;
-    const token = lexer.exec(source);
-    if (!token) {
-      if (/^\s*$/.test(source.slice(cursor))) break;
-      return unresolved;
+    whitespace.lastIndex = cursor;
+    whitespace.exec(source);
+    cursor = whitespace.lastIndex;
+    if (cursor === source.length) break;
+    const char = source[cursor]!;
+    const previous = parts.at(-1);
+    const expectOperand = previous === undefined || /^(?:\(|\[|,|[!=<>]=?|&&|\|\|)$/.test(previous);
+    if (/[+\-0-9]/.test(char) || char === '.' && expectOperand) {
+      numberToken.lastIndex = cursor;
+      const token = numberToken.exec(source)![0];
+      if (Number.isNaN(parseNumber(token))) return unresolved;
+      parts.push(token);
+      cursor = numberToken.lastIndex;
+    } else {
+      lexer.lastIndex = cursor;
+      const token = lexer.exec(source);
+      if (!token) return unresolved;
+      parts.push(token[0]);
+      cursor = lexer.lastIndex;
     }
-    parts.push(token[0].trim());
-    cursor = lexer.lastIndex;
   }
   if (!parts.length) return unresolved;
   let depth = 0;
@@ -145,26 +257,24 @@ export function expression(source: string, scope: Scope, charge: (amount: number
   let invalid = false;
   const peek = () => parts[pos];
   const take = (s: string) => peek() === s ? (pos++, true) : false;
-  const property = (value: unknown, key: unknown): unknown => {
-    if (value === unresolved || isPartial(value) || typeof key !== 'string' && typeof key !== 'number') return unresolved;
-    if (value === null || typeof value !== 'object') return null;
-    if (Array.isArray(value)) {
-      if (typeof key !== 'number' || !Number.isInteger(key) || key < 0 || key >= value.length) return unresolved;
-      return value[key];
-    }
-    const obj = value as Record<string, unknown>;
-    if (!asciiKey(String(key)) || Object.keys(obj).some(k => !asciiKey(k))) return unresolved;
-    const found = Object.keys(obj).find(k => k.toLowerCase() === String(key).toLowerCase());
-    return found === undefined ? null : obj[found];
-  };
   const primary = (evaluate: boolean): unknown => {
     const token = parts[pos++];
     if (!token) { invalid = true; return unresolved; }
     let value: unknown;
-    if (token === '(') { value = or(evaluate); if (!take(')')) invalid = true; }
-    else if (token.startsWith("'")) value = token.slice(1, -1).replace(/''/g, "'");
-    else if (/^-?(?:\d|\.)/.test(token)) value = numericLiteral(token);
+    let canIndex = false;
+    if (token === '(') {
+      value = or(evaluate);
+      if (!take(')')) invalid = true;
+      canIndex = true;
+    } else if (token.startsWith("'")) value = token.slice(1, -1).replace(/''/g, "'");
+    else if (/^[+-]?(?:\d|\.)/.test(token) || /^[+-]Infinity$/i.test(token)) value = numericLiteral(token, parseNumber(token));
+    else if (token === 'true') value = true;
+    else if (token === 'false') value = false;
+    else if (token === 'null') value = null;
+    else if (token === 'Infinity') value = Infinity;
+    else if (token === 'NaN') value = NaN;
     else if (/^[a-z_]/i.test(token)) {
+      canIndex = true;
       const name = token.toLowerCase();
       if (take('(')) {
         const args: unknown[] = [];
@@ -180,20 +290,18 @@ export function expression(source: string, scope: Scope, charge: (amount: number
           charge(arg.length);
           try { value = distinctJsonKeys(arg) ? JSON.parse(arg) as unknown : unresolved; if (value !== unresolved && !safeJson(value)) value = unresolved; } catch { value = unresolved; }
         }
-      } else if (name === 'true') value = true;
-      else if (name === 'false') value = false;
-      else if (name === 'null') value = null;
-      else if (name === 'inputs' || name === 'matrix') value = scope[name];
+      } else if (name === 'inputs' || name === 'matrix') value = scope[name];
       else value = unresolved;
     } else { invalid = true; return unresolved; }
-    while (peek() === '.' || peek() === '[') {
+    while (canIndex && (peek() === '.' || peek() === '[')) {
       if (take('.')) {
         const key = parts[pos++];
+        if (key === '*') { value = unresolved; continue; }
         if (!key || !/^[a-z_][\w-]*$/i.test(key)) { invalid = true; return unresolved; }
         value = evaluate ? property(value, key) : unresolved;
       } else {
         pos++;
-        const key = or(evaluate);
+        const key = take('*') ? unresolved : or(evaluate);
         if (!take(']')) invalid = true;
         value = evaluate ? property(value, key) : unresolved;
       }
@@ -215,10 +323,7 @@ export function expression(source: string, scope: Scope, charge: (amount: number
     while (['<', '>', '<=', '>='].includes(peek() ?? '')) {
       const op = parts[pos++];
       const rhs = unary(evaluate);
-      const bothStrings = (typeof value === 'string' || isPartial(value)) && (typeof rhs === 'string' || isPartial(rhs));
-      const left = bothStrings ? unresolved : numericValue(value);
-      const right = bothStrings ? unresolved : numericValue(rhs);
-      value = left === unresolved || right === unresolved ? unresolved : op === '<' ? left < right : op === '>' ? left > right : op === '<=' ? left <= right : left >= right;
+      value = ordered(value, rhs, op!);
     }
     return value;
   };
@@ -231,30 +336,21 @@ export function expression(source: string, scope: Scope, charge: (amount: number
     }
     return value;
   };
-  const and = (evaluate: boolean): unknown => {
-    let value = equality(evaluate);
-    while (take('&&')) {
+  const logical = (operand: (evaluate: boolean) => unknown, operator: string, stop: boolean, marker: symbol, evaluate: boolean): unknown => {
+    let value = operand(evaluate);
+    while (take(operator)) {
       const truth = truthiness(value);
-      const selected = evaluate && truth === true;
-      const rhs = equality(selected);
-      if (truth === unresolved) value = unresolved;
-      else if (selected) value = rhs;
+      const rhs = operand(evaluate && truth !== stop);
+      if (!evaluate || truth === stop) continue;
+      if (truth !== unresolved) value = rhs;
+      else value = truthiness(rhs) === stop ? marker : unresolved;
     }
     return value;
   };
-  const or = (evaluate: boolean): unknown => {
-    let value = and(evaluate);
-    while (take('||')) {
-      const truth = truthiness(value);
-      const selected = evaluate && truth === false;
-      const rhs = and(selected);
-      if (truth === unresolved) value = unresolved;
-      else if (selected) value = rhs;
-    }
-    return value;
-  };
+  const and = (evaluate: boolean): unknown => logical(equality, '&&', false, knownFalsy, evaluate);
+  const or = (evaluate: boolean): unknown => logical(and, '||', true, knownTruthy, evaluate);
   const result = or(true);
-  return invalid || pos !== parts.length ? unresolved : result;
+  return invalid || pos !== parts.length || uncertainValue(result) ? unresolved : result;
 }
 
 export function resolve(value: unknown, scope: Scope, preserve = false, charge: (amount: number) => void = () => {}, depth = 0): unknown {
@@ -289,8 +385,9 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
     let result = '';
     let previous = 0;
     for (const match of matches) {
-      const part = expression(match.body, scope, charge);
-      if (part === unresolved || isPartial(part) || typeof part === 'object' && part !== null || typeof part === 'number' && (!Number.isFinite(part) || Math.abs(part) >= 1e15 || Object.is(part, -0))) {
+      const part = evaluateExpression(match.body, scope, charge);
+      const expanded = part === unresolved || isPartial(part) || collection(unwrapNumber(part)) ? unresolved : primitiveText(part);
+      if (expanded === unresolved) {
         if (preserve) return value;
         const prefix = result + value.slice(previous, match.start) + (isPartial(part) ? partialPrefix(part) : '');
         if (prefix.length > maxStringLength) return unresolved;
@@ -298,7 +395,6 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
         return partial(prefix);
       }
       const literalLength = match.start - previous;
-      const expanded = part === null ? '' : String(part);
       if (result.length + literalLength + expanded.length > maxStringLength) return unresolved;
       charge(literalLength + expanded.length);
       result += value.slice(previous, match.start) + expanded;
