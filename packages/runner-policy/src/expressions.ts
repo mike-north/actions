@@ -1,6 +1,10 @@
 const maxStringLength = 65536;
 const maxDepth = 100;
 export const asciiKey = (key: string): boolean => /^[\x00-\x7f]*$/.test(key);
+export function certainDecimal(source: string): boolean {
+  const digits = source.replace(/^[-+]/, '').replace('.', '').replace(/^0+/, '');
+  return /^[-+]?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)$/.test(source) && digits.length <= 15 && Number.isFinite(Number(source));
+}
 
 function jsonNumber(token: string): boolean {
   const value = Number(token);
@@ -69,22 +73,12 @@ function numericLiteral(token: string): unknown {
     const expanded = value.toString();
     return /e/i.test(expanded) ? unresolved : numericLiteral(expanded);
   }
-  if (/^-?(?:0|[1-9]\d*)$/.test(token)) return Number.isSafeInteger(Number(token)) ? Number(token) : unresolved;
-  const decimal = /^-?(?:\d+)?\.(\d+)$/.exec(token);
-  if (!decimal || decimal[1]!.length > 15) return unresolved;
-  const numerator = Number(token.replace('.', ''));
-  if (!Number.isSafeInteger(numerator)) return unresolved;
-  let reduced = Math.abs(numerator);
-  for (let i = 0; i < decimal[1]!.length; i++) {
-    if (reduced % 5 !== 0) return unresolved;
-    reduced /= 5;
-  }
-  return Number(token);
+  return certainDecimal(token) ? Number(token) : unresolved;
 }
 
 export function expression(source: string, scope: Scope, charge: (amount: number) => void = () => {}): unknown {
   if (source.length > maxStringLength) return unresolved;
-  const lexer = /\s*(?:'((?:''|[^'])*)'|(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)|([a-z_][\w-]*)|(==|\|\||&&|[().,\[\]]))/giy;
+  const lexer = /\s*(?:'((?:''|[^'])*)'|(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)|([a-z_][\w-]*)|(==|!=|<=|>=|[!<>]|\|\||&&|[().,\[\]]))/giy;
   const parts: string[] = [];
   let cursor = 0;
   while (cursor < source.length) {
@@ -135,11 +129,7 @@ export function expression(source: string, scope: Scope, charge: (amount: number
         }
         if (!take(')')) invalid = true;
         const arg = args[0];
-        if (evaluate && name === 'format' && typeof arg === 'string' && args.slice(1).every(v => typeof v === 'string') && /^(?:[^{}]|\{\d+\})*$/.test(arg)) {
-          value = arg.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index) + 1] ?? ''));
-          if ((value as string).length > maxStringLength || /\{\d+\}/.test(value as string) || [...arg.matchAll(/\{(\d+)\}/g)].some(match => Number(match[1]) + 1 >= args.length)) value = unresolved;
-        }
-        else if (!evaluate || name !== 'fromjson' || args.length !== 1 || typeof arg !== 'string') value = unresolved;
+        if (!evaluate || name !== 'fromjson' || args.length !== 1 || typeof arg !== 'string') value = unresolved;
         else if (arg.length > maxStringLength) value = unresolved;
         else {
           charge(arg.length);
@@ -166,7 +156,9 @@ export function expression(source: string, scope: Scope, charge: (amount: number
     return value;
   };
   const truthy = (v: unknown) => v !== false && v !== 0 && v !== '' && v !== null;
-  const equality = (evaluate: boolean): unknown => { let v = primary(evaluate); while (take('==')) { const rhs = primary(evaluate); v = typeof v === 'string' && typeof rhs === 'string' ? v.toLowerCase() === rhs.toLowerCase() : unresolved; } return v; };
+  const unary = (evaluate: boolean): unknown => { let negated = false; while (take('!')) negated = true; const value = primary(evaluate); return negated ? unresolved : value; };
+  const relational = (evaluate: boolean): unknown => { let v = unary(evaluate); while (['<', '>', '<=', '>='].includes(peek() ?? '')) { pos++; unary(evaluate); v = unresolved; } return v; };
+  const equality = (evaluate: boolean): unknown => { let v = relational(evaluate); while (peek() === '==' || peek() === '!=') { const op = parts[pos++]; const rhs = relational(evaluate); v = op === '==' && typeof v === 'string' && typeof rhs === 'string' ? v.toLowerCase() === rhs.toLowerCase() : unresolved; } return v; };
   const and = (evaluate: boolean): unknown => { let v = equality(evaluate); while (take('&&')) { const selected = evaluate && v !== unresolved && truthy(v); const rhs = equality(selected); if (selected) v = rhs; } return v; };
   const or = (evaluate: boolean): unknown => { let v = and(evaluate); while (take('||')) { const selected = evaluate && v !== unresolved && !truthy(v); const rhs = and(selected); if (selected) v = rhs; } return v; };
   const result = or(true);

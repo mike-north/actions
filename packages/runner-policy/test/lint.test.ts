@@ -50,6 +50,14 @@ test('expression language short circuits and fails closed', () => {
   assert.equal(expression("INPUTS.value && matrix.nested['x']", scope), 'yes');
   assert.deepEqual(expression("fromJSON('[1,2]')", scope), [1, 2]);
   assert.equal(expression("inputs.value == 'ok'", scope), true);
+  assert.equal(expression("format('{0}', 'ubuntu-latest')", scope), unresolved);
+  for (const op of ['!=', '<', '>', '<=', '>=']) {
+    assert.equal(expression(`'ok' || (1 ${op} 2 && 'bad')`, scope), 'ok', op);
+    assert.equal(expression(`1 ${op} 2`, scope), unresolved, op);
+    assert.equal(expression(`'a' == 'a' ${op} 2`, scope), unresolved, op);
+  }
+  assert.equal(expression("'ok' || !true", scope), 'ok');
+  assert.equal(expression('!true', scope), unresolved);
 });
 
 test('matrix include and exclude follow original combinations', () => {
@@ -176,6 +184,31 @@ jobs:
 
 const lintText = (text: string) => lint({ visibility: 'public', entryFiles: [main], readFile: async () => text });
 
+test('aliased jobs report their referenced runner or uses field', async () => {
+  const result = await lintText(`on: push\njobs:\n  first: &build\n    runs-on: self-hosted\n    steps: [{run: echo test}]\n  second: *build\n  call: &call\n    uses: example/repo/.github/workflows/build.yml@main\n  another: *call\n`);
+  assert.deepEqual(locations(result.violations), [
+    { file: main, line: 4, chain: ['job "first"'] },
+    { file: main, line: 4, chain: ['job "second"'] },
+    { file: main, line: 8, chain: ['job "call"'] },
+    { file: main, line: 8, chain: ['job "another"'] },
+  ]);
+});
+
+test('unresolved matrix axes only affect runners that use or match them', async () => {
+  const base = `on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        suite: ["\${{ vars.TEST_SUITE }}"]\n`;
+  const independent = await lintText(`${base}    runs-on: \${{ matrix.os }}\n`);
+  assert.equal(independent.violations.length, 0);
+  assert.equal(independent.jobs[0]?.runsOn, 'ubuntu-latest');
+  const dependent = await lintText(`${base}    runs-on: \${{ matrix.suite }}\n`);
+  assert.equal(dependent.violations[0]?.class, 'unknown');
+  for (const kind of ['include', 'exclude']) {
+    const matching = await lintText(`${base}        ${kind}: [{suite: stable}]\n    runs-on: \${{ matrix.os }}\n`);
+    assert.equal(matching.violations[0]?.class, 'unknown', kind);
+  }
+  const shortCircuit = await lintText(`${base}    runs-on: \${{ matrix.os || (matrix.suite != 'stable' && 'self-hosted') }}\n`);
+  assert.equal(shortCircuit.violations.length, 0);
+});
+
 test('ordinary workflow scalars and aliases are accepted', async () => {
   const result = await lintDirectory(fixture('ordinary'), { visibility: 'public' });
   assert.equal(result.violations.length, 0);
@@ -198,10 +231,10 @@ test('dispatch numbers include the submitted string representation', async () =>
   assert.ok(absent.jobs.some(job => job.runsOn === 'self-hosted'));
 });
 
-test('exact exponent expressions resolve and unsafe ones fail closed', () => {
+test('exponent expressions resolve when certain and unsafe ones fail closed', () => {
   const scope = { inputs: {}, matrix: {} };
-  for (const literal of ['1e0', '1e3', '5e-1']) assert.notEqual(expression(literal, scope), unresolved);
-  for (const literal of ['1e-1', '1e400', '1e-400', '9007199254740993e0']) assert.equal(expression(literal, scope), unresolved);
+  for (const literal of ['1e0', '1e3', '5e-1', '1e-1']) assert.notEqual(expression(literal, scope), unresolved);
+  for (const literal of ['1e400', '1e-400', '9007199254740993e0']) assert.equal(expression(literal, scope), unresolved);
 });
 
 test('array indices that require coercion or are out of range stay unresolved', async () => {
@@ -617,12 +650,21 @@ test('job instance cap reports the field and caller chain', async () => {
   assert.deepEqual(locations(result.violations), [{ file: callee, line: 76, chain: ['job "call"', './.github/workflows/reuse.yml', 'job "j36"'] }]);
 });
 
-test('exact decimal literals include truthy fractions and zero', async () => {
+test('decimal literals follow YAML scalar precision', async () => {
   for (const literal of ['0.5', '.5', '0.0', '-0.00']) {
     const result = await lintText(`on: push\njobs:\n  unit:\n    runs-on: \${{ ${literal} && 'ubuntu-latest' || 'self-hosted' }}\n`);
     assert.equal(result.violations.length, literal.includes('5') ? 0 : 1, literal);
   }
-  assert.equal(expression('0.1', { inputs: {}, matrix: {} }), unresolved);
+  const scope = { inputs: {}, matrix: {} };
+  assert.equal(expression('0.1', scope), 0.1);
+  assert.equal(expression('1.0000000000000001', scope), unresolved);
+  const text = `on: push\njobs:\n  test:\n    runs-on: ubuntu-\${{ 24.04 }}\n`;
+  for (const visibility of ['public', 'private'] as const) {
+    const result = await lint({ visibility, entryFiles: [main], readFile: async () => text });
+    assert.equal(result.jobs[0]?.runsOn, 'ubuntu-24.04');
+    assert.equal(result.violations.length, visibility === 'private' ? 1 : 0);
+    if (visibility === 'private') assert.equal(result.violations[0]?.class, 'github-hosted');
+  }
 });
 
 test('deep expressions, JSON and YAML fail closed', async () => {

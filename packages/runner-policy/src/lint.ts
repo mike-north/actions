@@ -1,6 +1,6 @@
 import { LineCounter, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from './classify.js';
-import { asciiKey, resolve, unresolved } from './expressions.js';
+import { asciiKey, certainDecimal, resolve, unresolved } from './expressions.js';
 import { matrices } from './matrix.js';
 import type { Visibility } from './visibility.js';
 
@@ -59,8 +59,7 @@ function validateYaml(node: unknown, aliasTarget: (alias: import('yaml').Alias) 
   else if (isScalar(node)) {
     if (node.type === 'PLAIN' && typeof node.value === 'number') {
       const source = node.source ?? '';
-      const digits = source.replace(/^[-+]/, '').replace('.', '').replace(/^0+/, '');
-      if (!/^[-+]?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)$/.test(source) || digits.length > 15 || !Number.isFinite(node.value)) node.value = unresolved;
+      if (!certainDecimal(source)) node.value = unresolved;
     }
   }
 }
@@ -109,7 +108,8 @@ export async function lint(options: LintOptions): Promise<LintResult> {
             const id = String((job.key as { value?: unknown })?.value);
             const jobOffset = (job.key as { range?: number[] })?.range?.[0] ?? 0;
             lines.set(id, counter.linePos(jobOffset).line);
-            if (isMap(job.value)) for (const field of job.value.items) {
+            const jobValue = isAlias(job.value) ? job.value.resolve(doc) : job.value;
+            if (isMap(jobValue)) for (const field of jobValue.items) {
               const key = String((field.key as { value?: unknown })?.value);
               const offset = (field.key as { range?: number[] })?.range?.[0] ?? jobOffset;
               lines.set(`${id}:${key}`, counter.linePos(offset).line);
