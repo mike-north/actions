@@ -49,7 +49,7 @@ test('expression language short circuits and fails closed', () => {
   assert.equal(expression("vars.x || 'a'", scope), unresolved);
   assert.equal(expression("INPUTS.value && matrix.nested['x']", scope), 'yes');
   assert.deepEqual(expression("fromJSON('[1,2]')", scope), [1, 2]);
-  assert.equal(expression("inputs.value == 'ok'", scope), unresolved);
+  assert.equal(expression("inputs.value == 'ok'", scope), true);
 });
 
 test('matrix include and exclude follow original combinations', () => {
@@ -105,7 +105,10 @@ test('wide mappings hit the YAML structure limit promptly', { timeout: 10000 }, 
   const result = await lintText(`on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    env:\n${entries}    steps: [{run: echo ok}]\n`);
   assert.match(result.violations[0]!.message, /structure limit/);
   const duplicate = await lintText('on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    runs-on: self-hosted\n');
-  assert.match(duplicate.violations[0]!.message, /Ambiguous/);
+  assert.match(duplicate.violations[0]!.message, /Duplicate/);
+  const aliasedCollision = await lintText('on: push\nshared: &job {runs-on: ubuntu-latest, RUNS-ON: self-hosted}\njobs:\n  test: *job\n');
+  assert.equal(aliasedCollision.violations[0]?.line, 2);
+  assert.match(aliasedCollision.violations[0]!.message, /collision/);
 });
 
 test('short-circuited operands do not consume evaluation budget', async () => {
@@ -172,6 +175,34 @@ jobs:
 });
 
 const lintText = (text: string) => lint({ visibility: 'public', entryFiles: [main], readFile: async () => text });
+
+test('ordinary workflow scalars and aliases are accepted', async () => {
+  const result = await lintDirectory(fixture('ordinary'), { visibility: 'public' });
+  assert.equal(result.violations.length, 0);
+  const decimal = await lintText(`on: push\njobs:\n  test:\n    runs-on: ubuntu-\${{ matrix.version }}\n    strategy:\n      matrix:\n        version: [22.04, 24.04]\n        exclude: [{version: 24.04}]\n`);
+  assert.deepEqual(decimal.jobs.map(job => job.runsOn), ['ubuntu-22.04']);
+  for (const number of ['012', '9007199254740993', '0x10', '0o10', '1e2', '.inf', '.nan', '1.0000000000000001']) {
+    const staticJob = await lintText(`on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        value: [${number}]\n`);
+    assert.equal(staticJob.violations.length, 0, number);
+    const used = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ matrix.value && 'ubuntu-latest' || 'self-hosted' }}\n    strategy:\n      matrix:\n        value: [${number}]\n`);
+    assert.equal(used.violations[0]?.class, 'unknown', number);
+    const matching = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ matrix.runner }}\n    strategy:\n      matrix:\n        value: [${number}]\n        runner: [ubuntu-latest]\n        include: [{value: 1, runner: self-hosted}]\n`);
+    assert.equal(matching.violations[0]?.class, 'unknown', number);
+  }
+});
+
+test('dispatch numbers include the submitted string representation', async () => {
+  const result = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      retry_count:\n        type: number\n        default: 0\njobs:\n  test:\n    runs-on: \${{ inputs.retry_count && 'self-hosted' || 'ubuntu-latest' }}\n`);
+  assert.deepEqual(result.violations.map(v => [v.line, v.runsOn]), [[9, 'self-hosted']]);
+  const absent = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      retry_count: {type: number}\njobs:\n  test:\n    runs-on: \${{ fromJSON('["self-hosted"]')[inputs.retry_count] || 'ubuntu-latest' }}\n`);
+  assert.ok(absent.jobs.some(job => job.runsOn === 'self-hosted'));
+});
+
+test('exact exponent expressions resolve and unsafe ones fail closed', () => {
+  const scope = { inputs: {}, matrix: {} };
+  for (const literal of ['1e0', '1e3', '5e-1']) assert.notEqual(expression(literal, scope), unresolved);
+  for (const literal of ['1e-1', '1e400', '1e-400', '9007199254740993e0']) assert.equal(expression(literal, scope), unresolved);
+});
 
 test('array indices that require coercion or are out of range stay unresolved', async () => {
   for (const index of ['0.5', "'0'", '2', '-1']) {
@@ -423,7 +454,7 @@ test('integer interpolation and round-trip JSON decimals resolve conservatively'
   assert.equal(result.violations.length, 0);
   const scope = { inputs: {}, matrix: { version: 22 } };
   assert.equal(resolve('\${{ matrix.version }}', scope), 22);
-  assert.equal(resolve('v\${{ 0.5 }}', scope), unresolved);
+  assert.equal(resolve('v\${{ 0.5 }}', scope), 'v0.5');
   assert.equal(resolve('v\${{ matrix.version }}', scope), 'v22');
   for (const number of ['0.5', '0.1', '5e-1', '1.00']) {
     const json = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ fromJSON('{"runner":"ubuntu-latest","timeout":${number}}').runner }}\n`);
@@ -456,13 +487,17 @@ jobs:
   assert.deepEqual(matrices({ config: [{ x: 1, y: 2 }], exclude: [{ config: { Y: 2, X: 1 } }], include: [{ config: { x: 3 } }] }, {}), [{ config: { x: 3 } }]);
 });
 
-test('ambiguous YAML and numeric string conversion fail closed', async () => {
-  for (const extra of ['    enabled: yes', '    value: 012', '    value: 2020-01-01', '    value: &anchor safe\n    other: *anchor', '    value: {<<: {runner: self-hosted}}', '    Value: safe\n    value: self-hosted', '    value: 9007199254740993', '    value: 1.0000000000000001']) {
+test('structural YAML errors identify their actual location', async () => {
+  for (const extra of ['    value: {<<: {runner: self-hosted}}', '    Value: safe\n    value: self-hosted']) {
     const result = await lintText(`on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n${extra}\n`);
     assert.equal(result.violations.length, 1, extra);
   }
-  const result = await lintText("on: push\njobs:\n  test:\n    runs-on: ubuntu-\${{ 1e3 }}\n");
-  assert.equal(result.violations[0]?.class, 'unknown');
+  const duplicate = await lintText('on: push\njobs:\n  test:\n    env: {foo: a, foo: b}\n    runs-on: ubuntu-latest\n');
+  assert.equal(duplicate.violations[0]?.line, 4);
+  assert.match(duplicate.violations[0]!.message, /Duplicate/);
+  const aliases = await lintText(`on: push\na: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    env: {many: *c}\n`);
+  assert.match(aliases.violations[0]!.message, /alias/i);
+  assert.equal(aliases.violations[0]!.line, 8);
 });
 
 test('dispatch false and reusable input values retain their origins', async () => {

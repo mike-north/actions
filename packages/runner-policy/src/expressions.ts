@@ -62,6 +62,13 @@ export const unresolved = Symbol('unresolved');
 type Scope = { inputs: unknown; matrix: unknown };
 
 function numericLiteral(token: string): unknown {
+  if (/e/i.test(token)) {
+    const value = Number(token);
+    if (!jsonNumber(token) || !Number.isFinite(value)) return unresolved;
+    if (Number.isSafeInteger(value)) return value;
+    const expanded = value.toString();
+    return /e/i.test(expanded) ? unresolved : numericLiteral(expanded);
+  }
   if (/^-?(?:0|[1-9]\d*)$/.test(token)) return Number.isSafeInteger(Number(token)) ? Number(token) : unresolved;
   const decimal = /^-?(?:\d+)?\.(\d+)$/.exec(token);
   if (!decimal || decimal[1]!.length > 15) return unresolved;
@@ -77,7 +84,7 @@ function numericLiteral(token: string): unknown {
 
 export function expression(source: string, scope: Scope, charge: (amount: number) => void = () => {}): unknown {
   if (source.length > maxStringLength) return unresolved;
-  const lexer = /\s*(?:'((?:''|[^'])*)'|(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)|([a-z_][\w-]*)|(\|\||&&|[().,\[\]]))/giy;
+  const lexer = /\s*(?:'((?:''|[^'])*)'|(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)|([a-z_][\w-]*)|(==|\|\||&&|[().,\[\]]))/giy;
   const parts: string[] = [];
   let cursor = 0;
   while (cursor < source.length) {
@@ -128,7 +135,11 @@ export function expression(source: string, scope: Scope, charge: (amount: number
         }
         if (!take(')')) invalid = true;
         const arg = args[0];
-        if (!evaluate || name !== 'fromjson' || args.length !== 1 || typeof arg !== 'string') value = unresolved;
+        if (evaluate && name === 'format' && typeof arg === 'string' && args.slice(1).every(v => typeof v === 'string') && /^(?:[^{}]|\{\d+\})*$/.test(arg)) {
+          value = arg.replace(/\{(\d+)\}/g, (_, index: string) => String(args[Number(index) + 1] ?? ''));
+          if ((value as string).length > maxStringLength || /\{\d+\}/.test(value as string) || [...arg.matchAll(/\{(\d+)\}/g)].some(match => Number(match[1]) + 1 >= args.length)) value = unresolved;
+        }
+        else if (!evaluate || name !== 'fromjson' || args.length !== 1 || typeof arg !== 'string') value = unresolved;
         else if (arg.length > maxStringLength) value = unresolved;
         else {
           charge(arg.length);
@@ -155,7 +166,8 @@ export function expression(source: string, scope: Scope, charge: (amount: number
     return value;
   };
   const truthy = (v: unknown) => v !== false && v !== 0 && v !== '' && v !== null;
-  const and = (evaluate: boolean): unknown => { let v = primary(evaluate); while (take('&&')) { const selected = evaluate && v !== unresolved && truthy(v); const rhs = primary(selected); if (selected) v = rhs; } return v; };
+  const equality = (evaluate: boolean): unknown => { let v = primary(evaluate); while (take('==')) { const rhs = primary(evaluate); v = typeof v === 'string' && typeof rhs === 'string' ? v.toLowerCase() === rhs.toLowerCase() : unresolved; } return v; };
+  const and = (evaluate: boolean): unknown => { let v = equality(evaluate); while (take('&&')) { const selected = evaluate && v !== unresolved && truthy(v); const rhs = equality(selected); if (selected) v = rhs; } return v; };
   const or = (evaluate: boolean): unknown => { let v = and(evaluate); while (take('||')) { const selected = evaluate && v !== unresolved && !truthy(v); const rhs = and(selected); if (selected) v = rhs; } return v; };
   const result = or(true);
   return invalid || pos !== parts.length ? unresolved : result;
@@ -194,7 +206,7 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
     let previous = 0;
     for (const match of matches) {
       const part = expression(match.body, scope, charge);
-      if (part === unresolved || typeof part === 'object' && part !== null || typeof part === 'number' && (!Number.isSafeInteger(part) || Math.abs(part) >= 1e15 || Object.is(part, -0))) return preserve ? value : unresolved;
+      if (part === unresolved || typeof part === 'object' && part !== null || typeof part === 'number' && (!Number.isFinite(part) || Math.abs(part) >= 1e15 || Object.is(part, -0))) return preserve ? value : unresolved;
       const literalLength = match.start - previous;
       const expanded = part === null ? '' : String(part);
       if (result.length + literalLength + expanded.length > maxStringLength) return unresolved;

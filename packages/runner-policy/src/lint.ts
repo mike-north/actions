@@ -23,27 +23,46 @@ function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
 type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean };
 
-// Reject YAML constructs and scalars whose meaning differs between YAML readers.
-function ambiguousYaml(node: unknown, key = false, depth = 0, budget = { nodes: 0 }): boolean {
-  if (++budget.nodes > 20000) throw new Error('structure limit');
-  if (depth > 100) return true;
-  if (!node || typeof node !== 'object') return false;
-  if (isAlias(node) || 'anchor' in node && !!node.anchor) return true;
+// Validate mapping keys and preserve uncertain numbers as unresolved values.
+function validateYaml(node: unknown, aliasTarget: (alias: import('yaml').Alias) => unknown, path: string[] = [], depth = 0, budget = { nodes: 0, aliasOffset: 0 }, active = new Set<unknown>()): { message: string; offset: number } | undefined {
+  const offset = (node as { range?: number[] } | null)?.range?.[0] ?? 0;
+  if (++budget.nodes > 75000 || depth > 100) return { message: 'Workflow YAML structure limit exceeded', offset };
+  if (!node || typeof node !== 'object') return;
+  if (isAlias(node)) {
+    if (!active.size) budget.aliasOffset = offset;
+    const target = aliasTarget(node);
+    if (!target || active.has(target)) return;
+    active.add(target);
+    const error = validateYaml(target, aliasTarget, path, depth + 1, budget, active);
+    active.delete(target);
+    return error;
+  }
   if (isMap(node)) {
     const keys = new Set<string>();
+    const folded = new Set<string>();
+    const compared = path.length === 0 || path[0] === 'jobs' && (path.length <= 2 || path[2] === 'strategy' && (path.length <= 4 || path[3] === 'matrix') || path[2] === 'with' && path.length === 3) || path[0] === 'on' && (path.length <= 2 || path[2] === 'inputs' && path.length <= 4);
     for (const pair of node.items) {
-      if (!isScalar(pair.key) || typeof pair.key.value !== 'string') return true;
-      const name = pair.key.value.toLowerCase();
-      if (name === '<<' || keys.has(name)) return true;
-      keys.add(name);
-      if (ambiguousYaml(pair.key, true, depth + 1, budget) || ambiguousYaml(pair.value, false, depth + 1, budget)) return true;
+      const keyOffset = (pair.key as { range?: number[] } | null)?.range?.[0] ?? offset;
+      if (!isScalar(pair.key) || pair.key.value === null || typeof pair.key.value === 'object') return { message: 'Workflow YAML mapping key must be a scalar', offset: keyOffset };
+      const name = String(pair.key.value);
+      const lower = name.toLowerCase();
+      if (name === '<<' && pair.key.type === 'PLAIN') return { message: 'Workflow YAML merge keys are unsupported', offset: keyOffset };
+      if (keys.has(name)) return { message: `Duplicate workflow YAML key: ${name}`, offset: keyOffset };
+      if (compared && folded.has(lower)) return { message: `Case-insensitive workflow YAML key collision: ${name}`, offset: keyOffset };
+      keys.add(name); folded.add(lower);
+      const error = validateYaml(pair.value, aliasTarget, [...path, lower], depth + 1, budget, active);
+      if (error) return error;
     }
-  } else if (isSeq(node)) return node.items.some(item => ambiguousYaml(item, false, depth + 1, budget));
-  else if (isScalar(node)) {
-    if (typeof node.value === 'number' && (!Number.isSafeInteger(node.value) || !/^[-+]?(?:0|[1-9][0-9]*)$/.test(node.source ?? ''))) return true;
-    if (!key && node.type === 'PLAIN' && typeof node.value === 'string' && /^(?:y|n|yes|no|on|off|[-+]?0[0-9_]+|[-+]?\d[\d_]*:[\d_:]+|\d{4}-\d\d-\d\d(?:[Tt ].*)?)$/i.test(node.value)) return true;
+  } else if (isSeq(node)) {
+    for (const item of node.items) { const error = validateYaml(item, aliasTarget, path, depth + 1, budget, active); if (error) return error; }
   }
-  return false;
+  else if (isScalar(node)) {
+    if (node.type === 'PLAIN' && typeof node.value === 'number') {
+      const source = node.source ?? '';
+      const digits = source.replace(/^[-+]/, '').replace('.', '').replace(/^0+/, '');
+      if (!/^[-+]?(?:(?:0|[1-9]\d*)(?:\.\d*)?|\.\d+)$/.test(source) || digits.length > 15 || !Number.isFinite(node.value)) node.value = unresolved;
+    }
+  }
 }
 
 export async function lint(options: LintOptions): Promise<LintResult> {
@@ -76,8 +95,12 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const offset = doc.errors[0]?.pos[0] ?? 0;
           return { error: doc.errors.length ? `Invalid workflow YAML: ${doc.errors[0]!.message}` : 'Workflow must be a mapping', line: counter.linePos(offset).line, read: false };
         }
-        if (ambiguousYaml(doc.contents)) return { error: 'Ambiguous workflow YAML', line: 1, read: false };
-        const data: unknown = doc.toJS();
+        const budget = { nodes: 0, aliasOffset: 0 };
+        const invalid = validateYaml(doc.contents, alias => alias.resolve(doc), [], 0, budget);
+        if (invalid) return { error: invalid.message, line: counter.linePos(invalid.offset).line, read: false };
+        let data: unknown;
+        try { data = doc.toJS(); }
+        catch (error) { return { error: `Invalid workflow YAML: ${error instanceof Error ? error.message : 'alias expansion failed'}`, line: counter.linePos(budget.aliasOffset).line, read: false }; }
         if (!record(data)) return { error: 'Workflow must be a mapping', line: 1, read: false };
         const lines = new Map<string, number>();
         for (const pair of doc.contents.items) {
@@ -94,7 +117,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           }
         }
         return { workflow: { data, lines } };
-      } catch (error) { return { error: error instanceof Error && error.message === 'structure limit' ? 'Workflow YAML structure limit exceeded' : 'Invalid workflow YAML', line: 1, read: false }; }
+      } catch (error) { return { error: `Invalid workflow YAML: ${error instanceof Error ? error.message : 'unknown error'}`, line: 1, read: false }; }
     })();
     cache.set(file, promise);
     return promise;
@@ -124,7 +147,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       for (const [key, raw] of Object.entries(defs)) {
         const def = record(raw) ? raw : {};
         const fallback = defaults({ [key]: def }, true)[key];
-        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => inputValue(def.type, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge), true)) : [fallback];
+        const values = def.type === 'boolean' ? [true, false] : def.type === 'number' && typeof fallback === 'number' ? [fallback, Object.hasOwn(def, 'default') ? String(fallback) : ''] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => inputValue(def.type, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge), true)) : [fallback];
         if (Object.hasOwn(def, 'default') && !values.includes(fallback)) values.push(fallback);
         if (variants.length * values.length > 256) {
           problem(file, 1, [], 'Workflow dispatch expansion limit exceeded');

@@ -26,7 +26,7 @@ function safeKeys(value: unknown): boolean {
 export function matrices(raw: unknown, inputs: unknown, charge: (amount: number) => void = () => {}): unknown[] {
   if (raw === undefined) return [{}];
   const resolved = resolve(raw, { inputs, matrix: unresolved }, false, charge);
-  if (!record(resolved) || hasUnresolved(resolved) || !safeKeys(resolved)) return [unresolved];
+  if (!record(resolved) || !safeKeys(resolved)) return [unresolved];
   const matrix = normalize(resolved);
   if (!matrix) return [unresolved];
   const { include = [], exclude = [], ...axes } = matrix;
@@ -36,6 +36,10 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
   if (additions.some(v => !v) || exclusions.some(v => !v)) return [unresolved];
   const included = additions as Record<string, unknown>[];
   const excluded = exclusions as Record<string, unknown>[];
+  // An unknown value can change whether an include or exclude matches.
+  for (const entry of [...included, ...excluded]) {
+    if (hasUnresolved(entry) || Object.keys(entry).some(key => Object.hasOwn(axes, key) && hasUnresolved(axes[key]))) return [unresolved];
+  }
   const axisEntries = Object.entries(axes) as [string, unknown[]][];
   const combinations: Record<string, unknown>[] = [];
   let expansionWork = 0;
