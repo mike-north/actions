@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const bundle = fileURLToPath(new URL('../../../../runner-policy/dist/index.js', import.meta.url));
 const sha = 'a'.repeat(40);
+const base = 'b'.repeat(40);
 const token = 'bundle-smoke-secret';
 
 function readOutputs(text: string) {
@@ -42,7 +43,11 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
 
     if (!['passing', 'failing'].includes(repo ?? '') || request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(403).end();
-    } else if (path.endsWith('/runner-policy.yml') && ref === 'refs/heads/main') {
+    } else if (path.endsWith('/owner/' + repo)) {
+      response.end(JSON.stringify({ default_branch: 'main' }));
+    } else if (path.endsWith('/commits/heads/main')) {
+      response.end(request.headers.accept === 'application/vnd.github.sha' ? base : '{}');
+    } else if (path.endsWith('/runner-policy.yml') && ref === base) {
       const config = Buffer.from('hosted-labels: [custom-hosted]').toString('base64');
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ encoding: 'base64', content: config }));
@@ -70,7 +75,7 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
       const eventPath = join(directory, `${repo}-event.json`);
       const outputPath = join(directory, `${repo}-output`);
       const summaryPath = join(directory, `${repo}-summary`);
-      await writeFile(eventPath, JSON.stringify({ repository: { visibility: 'public', default_branch: 'main' } }));
+      await writeFile(eventPath, JSON.stringify({ repository: { visibility: 'public', default_branch: 'main' }, commits: Array.from({ length: 1800 }, () => ({ message: 'x'.repeat(1900) })) }));
       const child = await new Promise<{ code: unknown; stdout: string; stderr: string }>(resolve => {
         execFile('node', [bundle], {
           cwd: directory,
@@ -119,7 +124,7 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
         assert.match(summary, /0 violations omitted/);
       }
       const repoRequests = requests.slice(firstRequest);
-      assert.deepEqual(repoRequests.map(request => request.ref), ['refs/heads/main', sha, sha, sha]);
+      assert.deepEqual(repoRequests.map(request => request.ref), [null, null, base, sha, sha, sha]);
       assert.ok(repoRequests.every(request => request.auth === `Bearer ${token}`));
     }
   } finally {

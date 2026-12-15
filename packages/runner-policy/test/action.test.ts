@@ -4,6 +4,8 @@ import { run, type Dependencies } from '../src/action/run.js';
 
 const sha = 'a'.repeat(40);
 const base = 'b'.repeat(40);
+const defaultSha = 'c'.repeat(40);
+const mergeSha = 'd'.repeat(40);
 const token = 'secret-token';
 const workflow = 'on: push\njobs:\n  build:\n    runs-on: ubuntu-latest\n';
 const pinnedWorkflow = workflow + '    steps:\n      - uses: actions/checkout@v4\n';
@@ -18,6 +20,12 @@ interface Options {
   listing?: { name: string; type: string }[];
   workflow?: string;
   respond?: (url: URL) => Response | undefined;
+}
+
+// Like GitHub, returns the bare SHA only for the SHA media type; otherwise a commit too large to read.
+function shaResponse(commit: string, init?: RequestInit) {
+  const accept = new Headers(init?.headers).get('accept');
+  return new Response(accept === 'application/vnd.github.sha' ? commit : ' '.repeat(2_000_001));
 }
 
 function fixture(options: Options = {}) {
@@ -42,6 +50,10 @@ function fixture(options: Options = {}) {
     assert.equal(headers.get('authorization'), `Bearer ${token}`);
     const response = options.respond?.(url);
     if (response) return response;
+    if (url.pathname.endsWith('/owner/repo')) return Response.json({ default_branch: 'main' });
+    if (url.pathname.includes('/commits/heads/')) return shaResponse(defaultSha, init);
+    if (url.pathname.endsWith(`/commits/${base}`)) return shaResponse(base, init);
+    if (url.pathname.endsWith(`/commits/${mergeSha}`)) return shaResponse(mergeSha, init);
     if (url.pathname.endsWith('/runner-policy.yml')) {
       const config = url.searchParams.get('ref') === sha ? options.head : options.config;
       return config === undefined ? missing() : contents(config);
@@ -123,7 +135,8 @@ test('API metadata supplies visibility and the default branch once', async () =>
   });
   assert.equal(await f.execute(), 0);
   assert.equal(f.report.source, 'api');
-  assert.deepEqual(f.refs, ['refs/heads/release/main', sha]);
+  assert.deepEqual(f.refs, [defaultSha, sha]);
+  assert.ok(f.calls.some(call => call.url.pathname.endsWith('/commits/heads/release%2Fmain')));
   assert.equal(f.calls.filter(call => call.url.pathname.endsWith('/owner/repo')).length, 1);
 });
 
@@ -136,24 +149,44 @@ test('a supplied mode cannot override API visibility', async () => {
   assert.match(f.logs.join('\n'), /mode: public contradicts.*\(private\)/);
 });
 
-for (const eventName of ['pull_request', 'pull_request_target', 'pull_request_review', 'pull_request_review_comment', 'merge_group', 'push', 'workflow_dispatch', 'schedule']) {
+for (const eventName of ['pull_request', 'pull_request_target', 'pull_request_review', 'pull_request_review_comment', 'merge_group', 'push', 'tag_push', 'release', 'workflow_dispatch', 'schedule', 'workflow_call']) {
   test(`trusted config ref for ${eventName}`, async () => {
-    const fork = { full_name: 'fork/repo' };
+    const pr = eventName.startsWith('pull_request');
+    const group = eventName === 'merge_group';
     const f = fixture({
-      env: { GITHUB_EVENT_NAME: eventName },
+      env: { GITHUB_EVENT_NAME: eventName === 'tag_push' ? 'push' : eventName },
       event: {
-        repository: { visibility: 'public', default_branch: 'main' },
-        ref: 'refs/heads/feature',
-        pull_request: { base: { sha: base }, head: { sha, repo: fork } },
-        merge_group: { base_sha: base, head_sha: sha },
+        repository: { visibility: 'public', default_branch: 'stale' },
+        ...(pr ? { pull_request: { base: { sha: base }, head: { sha } } } : {}),
+        ...(group ? { merge_group: { base_sha: mergeSha, head_sha: sha } } : {}),
+        ...(eventName === 'push' ? { ref: 'refs/heads/feature' } : {}),
+        ...(eventName === 'tag_push' ? { ref: 'refs/tags/v1' } : {}),
+        ...(eventName === 'release' ? { release: { tag_name: 'v1' } } : {}),
+        ...(eventName === 'workflow_call' ? { inputs: { caller: 'example' } } : {}),
       },
     });
     assert.equal(await f.execute(), 0);
-    const ref = eventName.startsWith('pull_request') || eventName === 'merge_group' ? base : 'refs/heads/main';
-    assert.deepEqual(f.refs, [ref, sha]);
-    assert.ok(f.calls.every(call => call.url.pathname.startsWith('/api/v3/repos/owner/repo/')));
+    assert.deepEqual(f.refs, [pr ? base : group ? mergeSha : defaultSha, sha]);
   });
 }
+
+test('an unreadable or mismatched trusted commit fails before reading config', async () => {
+  for (const response of [missing(), new Response(null, { status: 422 }), new Response(defaultSha)]) {
+    const f = fixture({ respond: url => url.pathname.endsWith(`/commits/${base}`) ? response : undefined });
+    assert.equal(await f.execute(), 1);
+    assert.match(f.logs.join('\n'), /trusted runner-policy commit/i);
+    assert.deepEqual(f.refs, []);
+  }
+});
+
+test('a stale event default branch uses the live branch policy', async () => {
+  const f = fixture({ env: { GITHUB_EVENT_NAME: 'push' }, event: { repository: { visibility: 'public', default_branch: 'main' } },
+    config: 'require-sha-pins: error', workflow: pinnedWorkflow,
+    respond: url => url.pathname.endsWith('/owner/repo') ? Response.json({ default_branch: 'trunk' }) : undefined });
+  assert.equal(await f.execute(), 1);
+  assert.ok(f.calls.some(call => call.url.pathname.endsWith('/commits/heads/trunk')));
+  assert.deepEqual(f.refs, [defaultSha, sha]);
+});
 
 test('missing PR base SHA fails closed even when the default branch is known', async () => {
   const f = fixture({ event: { repository: { visibility: 'public', default_branch: 'main' } } });
@@ -206,6 +239,7 @@ for (const [config, message] of [
   ['allow-unresolved: [test.yml]', /Invalid allow-unresolved entry: test.yml/],
   ['allow-unresolved: ["dir/test.yml:build"]', /Invalid allow-unresolved entry/],
   ['allow-unresolved: ["test.yml:bad job"]', /Invalid allow-unresolved entry/],
+  ['require-sha-pins: !mistyped off', /Invalid runner-policy config/],
   ['require-sha-pins: true', /Invalid config key require-sha-pins/],
   ['require-sha-pins: sometimes', /Invalid config key require-sha-pins/],
   ['known-labels: &recursive [*recursive]', /Recursive workflow YAML alias/],
@@ -289,7 +323,7 @@ for (const readable of [true, false]) {
     const f = fixture({
       respond(url) {
         if (url.pathname.endsWith('/workflows')) return missing();
-        if (url.pathname.endsWith(`/commits/${sha}`)) return readable ? Response.json({ sha }) : missing();
+        if (url.pathname.endsWith(`/commits/${sha}`)) return readable ? new Response(sha) : missing();
       },
     });
     assert.equal(await f.execute(), readable ? 0 : 1);
@@ -331,6 +365,14 @@ for (const status of [404, 503]) {
     assert.deepEqual(f.report.violations[0].source, { file: '.github/workflows/test.yml', line: 1 });
   });
 }
+
+test('a secondary rate limit body remains a failure with an unresolved allowance', async () => {
+  const f = fixture({ config: 'allow-unresolved: ["test.yml:build"]',
+    workflow: 'on: push\njobs:\n  build:\n    uses: external/repo/.github/workflows/remote.yml@' + base,
+    respond: url => url.pathname.includes('/external/repo/') ? new Response('You have exceeded a secondary rate limit', { status: 403, headers: { 'x-ratelimit-remaining': '10' } }) : undefined });
+  assert.equal(await f.execute(), 1);
+  assert.equal(f.report.violations[0].reason, 'remote-unavailable');
+});
 
 test('an unavailable remote remains a failure even with an unresolved allowance', async () => {
   const f = fixture({

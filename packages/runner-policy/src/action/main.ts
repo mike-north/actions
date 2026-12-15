@@ -6,20 +6,23 @@ import { run } from './run.js';
 
 async function readEvent(path: string | undefined): Promise<unknown> {
   if (!path) throw new Error('Missing GITHUB_EVENT_PATH');
-  const eventLimit = 2_000_000;
-  const buffer = Buffer.alloc(eventLimit + 1);
+  const eventLimit = 30_000_000;
+  const chunks: Buffer[] = [];
   const file = await open(path, 'r');
   let size = 0;
   try {
-    while (size < buffer.length) {
-      const { bytesRead } = await file.read(buffer, size, buffer.length - size, null);
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, eventLimit + 1 - size));
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
       if (!bytesRead) break;
       size += bytesRead;
+      if (size > eventLimit) throw new Error('Oversized GITHUB_EVENT_PATH payload');
+      chunks.push(chunk.subarray(0, bytesRead));
     }
   } finally {
     await file.close();
   }
-  if (size > eventLimit) throw new Error('Oversized GITHUB_EVENT_PATH payload');
+  const buffer = Buffer.concat(chunks, size);
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)));
   } catch {

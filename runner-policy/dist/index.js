@@ -55,7 +55,7 @@ var require_identity = __commonJS({
         }
       return false;
     }
-    function isNode(node) {
+    function isNode2(node) {
       if (node && typeof node === "object")
         switch (node[NODE_TYPE]) {
           case ALIAS:
@@ -79,7 +79,7 @@ var require_identity = __commonJS({
     exports2.isCollection = isCollection;
     exports2.isDocument = isDocument;
     exports2.isMap = isMap4;
-    exports2.isNode = isNode;
+    exports2.isNode = isNode2;
     exports2.isPair = isPair;
     exports2.isScalar = isScalar3;
     exports2.isSeq = isSeq3;
@@ -94,7 +94,7 @@ var require_visit = __commonJS({
     var BREAK = /* @__PURE__ */ Symbol("break visit");
     var SKIP = /* @__PURE__ */ Symbol("skip children");
     var REMOVE = /* @__PURE__ */ Symbol("remove node");
-    function visit(node, visitor) {
+    function visit2(node, visitor) {
       const visitor_ = initVisitor(visitor);
       if (identity.isDocument(node)) {
         const cd = visit_(null, node.contents, visitor_, Object.freeze([node]));
@@ -103,9 +103,9 @@ var require_visit = __commonJS({
       } else
         visit_(null, node, visitor_, Object.freeze([]));
     }
-    visit.BREAK = BREAK;
-    visit.SKIP = SKIP;
-    visit.REMOVE = REMOVE;
+    visit2.BREAK = BREAK;
+    visit2.SKIP = SKIP;
+    visit2.REMOVE = REMOVE;
     function visit_(key, node, visitor, path) {
       const ctrl = callVisitor(key, node, visitor, path);
       if (identity.isNode(ctrl) || identity.isPair(ctrl)) {
@@ -239,7 +239,7 @@ var require_visit = __commonJS({
         throw new Error(`Cannot replace node with ${pt} parent`);
       }
     }
-    exports2.visit = visit;
+    exports2.visit = visit2;
     exports2.visitAsync = visitAsync;
   }
 });
@@ -249,7 +249,7 @@ var require_directives = __commonJS({
   "node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/doc/directives.js"(exports2) {
     "use strict";
     var identity = require_identity();
-    var visit = require_visit();
+    var visit2 = require_visit();
     var escapeChars = {
       "!": "%21",
       ",": "%2C",
@@ -393,7 +393,7 @@ var require_directives = __commonJS({
         let tagNames;
         if (doc && tagEntries.length > 0 && identity.isNode(doc.contents)) {
           const tags = {};
-          visit.visit(doc.contents, (_key, node) => {
+          visit2.visit(doc.contents, (_key, node) => {
             if (identity.isNode(node) && node.tag)
               tags[node.tag] = true;
           });
@@ -420,7 +420,7 @@ var require_anchors = __commonJS({
   "node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/doc/anchors.js"(exports2) {
     "use strict";
     var identity = require_identity();
-    var visit = require_visit();
+    var visit2 = require_visit();
     function anchorIsValid(anchor) {
       if (/[\x00-\x19\s,[\]{}]/.test(anchor)) {
         const sa = JSON.stringify(anchor);
@@ -431,7 +431,7 @@ var require_anchors = __commonJS({
     }
     function anchorNames(root) {
       const anchors = /* @__PURE__ */ new Set();
-      visit.visit(root, {
+      visit2.visit(root, {
         Value(_key, node) {
           if (node.anchor)
             anchors.add(node.anchor);
@@ -611,7 +611,7 @@ var require_Alias = __commonJS({
   "node_modules/.pnpm/yaml@2.9.1/node_modules/yaml/dist/nodes/Alias.js"(exports2) {
     "use strict";
     var anchors = require_anchors();
-    var visit = require_visit();
+    var visit2 = require_visit();
     var identity = require_identity();
     var Node = require_Node();
     var toJS = require_toJS();
@@ -637,7 +637,7 @@ var require_Alias = __commonJS({
           nodes = ctx.aliasResolveCache;
         } else {
           nodes = [];
-          visit.visit(doc, {
+          visit2.visit(doc, {
             Node: (_key, node) => {
               if (identity.isAlias(node) || identity.hasAnchor(node))
                 nodes.push(node);
@@ -5559,15 +5559,15 @@ var require_cst_visit = __commonJS({
     var BREAK = /* @__PURE__ */ Symbol("break visit");
     var SKIP = /* @__PURE__ */ Symbol("skip children");
     var REMOVE = /* @__PURE__ */ Symbol("remove item");
-    function visit(cst, visitor) {
+    function visit2(cst, visitor) {
       if ("type" in cst && cst.type === "document")
         cst = { start: cst.start, value: cst.value };
       _visit(Object.freeze([]), cst, visitor);
     }
-    visit.BREAK = BREAK;
-    visit.SKIP = SKIP;
-    visit.REMOVE = REMOVE;
-    visit.itemAtPath = (cst, path) => {
+    visit2.BREAK = BREAK;
+    visit2.SKIP = SKIP;
+    visit2.REMOVE = REMOVE;
+    visit2.itemAtPath = (cst, path) => {
       let item = cst;
       for (const [field, index] of path) {
         const tok = item?.[field];
@@ -5578,8 +5578,8 @@ var require_cst_visit = __commonJS({
       }
       return item;
     };
-    visit.parentCollection = (cst, path) => {
-      const parent = visit.itemAtPath(cst, path.slice(0, -1));
+    visit2.parentCollection = (cst, path) => {
+      const parent = visit2.itemAtPath(cst, path.slice(0, -1));
       const field = path[path.length - 1][0];
       const coll = parent?.[field];
       if (coll && "items" in coll)
@@ -5610,7 +5610,7 @@ var require_cst_visit = __commonJS({
       }
       return typeof ctrl === "function" ? ctrl(item, path) : ctrl;
     }
-    exports2.visit = visit;
+    exports2.visit = visit2;
   }
 });
 
@@ -7326,7 +7326,7 @@ var require_dist = __commonJS({
     var lineCounter = require_line_counter();
     var parser = require_parser();
     var publicApi = require_public_api();
-    var visit = require_visit();
+    var visit2 = require_visit();
     exports2.Composer = composer.Composer;
     exports2.Document = Document.Document;
     exports2.Schema = Schema.Schema;
@@ -7354,8 +7354,8 @@ var require_dist = __commonJS({
     exports2.parseAllDocuments = publicApi.parseAllDocuments;
     exports2.parseDocument = publicApi.parseDocument;
     exports2.stringify = publicApi.stringify;
-    exports2.visit = visit.visit;
-    exports2.visitAsync = visit.visitAsync;
+    exports2.visit = visit2.visit;
+    exports2.visitAsync = visit2.visitAsync;
   }
 });
 
@@ -8420,7 +8420,7 @@ async function lint(options) {
     }
     return true;
   }
-  async function visit(file, workflow, inputs, chain, stack, entryJob, remote) {
+  async function visit2(file, workflow, inputs, chain, stack, entryJob, remote) {
     const jobs = workflow.data.jobs;
     if (!record2(jobs) || !Object.keys(jobs).length) {
       problem(file, 1, chain, "Workflow has missing or empty jobs");
@@ -8555,7 +8555,7 @@ async function lint(options) {
             const savedSource = activeSource;
             if (target && !activeSource) activeSource = { file, line: at };
             try {
-              await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses], [...stack, { symbolic: identity, immutable: immutableIdentity }], void 0, immutableTarget);
+              await visit2(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses], [...stack, { symbolic: identity, immutable: immutableIdentity }], void 0, immutableTarget);
             } finally {
               activeSource = savedSource;
             }
@@ -8605,11 +8605,11 @@ async function lint(options) {
         problem(file, workflow.lines.get(id) ?? 1, [`job "${id}"`], "Workflow evaluation limit exceeded or invalid data");
         continue;
       }
-      for (const context of variants) await visit(file, workflow, context, [], [{ symbolic: file, immutable: file }], id);
+      for (const context of variants) await visit2(file, workflow, context, [], [{ symbolic: file, immutable: file }], id);
     }
     if (events.some((e) => e !== "workflow_call" && e !== "workflow_dispatch")) {
       try {
-        await visit(file, workflow, {}, [], [{ symbolic: file, immutable: file }]);
+        await visit2(file, workflow, {}, [], [{ symbolic: file, immutable: file }]);
       } catch {
         problem(file, 1, [], "Workflow contains invalid or excessively complex data");
       }
@@ -8721,7 +8721,13 @@ function parseConfig(text) {
   const config = { pins: "warn" };
   if (!text.trim()) return config;
   const doc = (0, import_yaml3.parseDocument)(text, { uniqueKeys: false });
-  if (doc.errors.length) throw new Error(`Invalid runner-policy config: ${doc.errors[0].message}`);
+  const issue = doc.errors[0] ?? doc.warnings[0];
+  if (issue) throw new Error(`Invalid runner-policy config: ${issue.message}`);
+  (0, import_yaml3.visit)(doc, (_key, node) => {
+    if ((0, import_yaml3.isNode)(node) && node.tag && !["tag:yaml.org,2002:str", "tag:yaml.org,2002:null", "tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float", "tag:yaml.org,2002:map", "tag:yaml.org,2002:seq"].includes(node.tag)) {
+      throw new Error(`Invalid runner-policy config: unsupported YAML tag ${node.tag}`);
+    }
+  });
   if (doc.contents === null) return config;
   if (!(0, import_yaml3.isMap)(doc.contents)) throw new Error("runner-policy config must be a mapping");
   const invalid = validateYaml(doc.contents, (alias) => alias.resolve(doc));
@@ -8756,7 +8762,7 @@ function parseConfig(text) {
   }
   return config;
 }
-async function baseRef({ eventName, event, repository }, github) {
+async function baseRef({ eventName, event }, github) {
   let sha;
   if (/^pull_request(?:_|$)/.test(eventName)) {
     const pr = event.pull_request;
@@ -8765,12 +8771,12 @@ async function baseRef({ eventName, event, repository }, github) {
     sha = isRecord(event.merge_group) ? event.merge_group.base_sha : void 0;
   } else {
     const validBranch = (branch2) => typeof branch2 === "string" && validRef(branch2);
-    const branch = validBranch(repository.default_branch) ? repository.default_branch : (await github.getMetadata()).default_branch;
+    const branch = (await github.getMetadata()).default_branch;
     if (!validBranch(branch)) throw new Error("Unable to determine the default branch for runner-policy config");
-    return `refs/heads/${branch}`;
+    return github.resolvePolicyCommit(`heads/${encodeURIComponent(branch)}`);
   }
   if (typeof sha !== "string" || !isCommit(sha)) throw new Error("Missing or invalid trusted base commit SHA for runner-policy config");
-  return sha;
+  return github.resolvePolicyCommit(sha, sha);
 }
 async function loadConfig(inputs, github, log) {
   const ref = await baseRef(inputs, github);
@@ -8861,6 +8867,31 @@ function createGitHubReader(options = {}) {
         }
         url = next;
         continue;
+      }
+      if (response.status === 403 && response.body && response.headers.get("x-ratelimit-remaining") !== "0" && !response.headers.has("retry-after")) {
+        const body = response.body.getReader();
+        const abort = () => {
+          void body.cancel().catch(() => {
+          });
+        };
+        signal.addEventListener("abort", abort, { once: true });
+        const chunks2 = [];
+        let size2 = 0;
+        try {
+          while (size2 < 65536 && !signal.aborted) {
+            const { done, value } = await body.read();
+            if (done) break;
+            const part = value.subarray(0, 65536 - size2);
+            chunks2.push(part);
+            size2 += part.length;
+          }
+        } finally {
+          signal.removeEventListener("abort", abort);
+          body.releaseLock();
+          await cancel(response.body, signal);
+        }
+        const text = chunks2.map((chunk) => new TextDecoder().decode(chunk)).join("");
+        if (signal.aborted || /rate limit|abuse detection/i.test(text)) return { status: "unavailable" };
       }
       if (!response.ok || !response.body || Number(response.headers.get("content-length")) > 2e6) {
         await cancel(response.body, signal);
@@ -8960,12 +8991,12 @@ function createGitHubReader(options = {}) {
     };
   }
   const reader = (request) => session()(request);
-  reader.request = async (path, query = "") => {
+  reader.request = async (path, query = "", accept = "application/vnd.github+json") => {
     await acquire();
     const controller = new AbortController();
     let timer;
     try {
-      const operation = read(path, query, "application/vnd.github+json", controller.signal, false, void 0, true);
+      const operation = read(path, query, accept, controller.signal, false, void 0, true);
       const result = await Promise.race([operation, new Promise((resolve2) => {
         timer = setTimeout(() => {
           controller.abort();
@@ -8992,6 +9023,7 @@ function createRepositoryAccess(inputs, token, fetcher) {
   const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const query = (ref) => `?ref=${encodeURIComponent(ref)}`;
   const request = (path, ref) => reader.request(repoPath + path, ref ? query(ref) : "");
+  const requestCommit = (ref) => reader.request(`${repoPath}/commits/${ref}`, "", "application/vnd.github.sha");
   async function readMetadata() {
     const response = await request("");
     if (response.status !== "found") throw new Error("Repository metadata could not be read");
@@ -9002,6 +9034,15 @@ function createRepositoryAccess(inputs, token, fetcher) {
   let metadata;
   return {
     getMetadata: () => metadata ??= readMetadata(),
+    async resolvePolicyCommit(ref, expected) {
+      const response = await requestCommit(ref);
+      if (response.status !== "found") throw new Error("Trusted runner-policy commit could not be read");
+      const commit = response.text.trim().toLowerCase();
+      if (!isCommit(commit) || expected && commit !== expected.toLowerCase()) {
+        throw new Error("Invalid trusted runner-policy commit response");
+      }
+      return commit;
+    },
     async readConfig(ref) {
       const response = await request(configPath, ref);
       if (response.status === "not-found") return void 0;
@@ -9018,7 +9059,7 @@ function createRepositoryAccess(inputs, token, fetcher) {
     async listWorkflows() {
       const response = await request("/contents/.github/workflows", sha);
       if (response.status === "not-found") {
-        const commit = await request(`/commits/${sha}`);
+        const commit = await requestCommit(sha);
         if (commit.status !== "found") throw new Error("Commit is unreadable; the token needs contents: read");
         return [];
       }
@@ -9086,20 +9127,23 @@ async function run(deps) {
 // packages/runner-policy/src/action/main.ts
 async function readEvent(path) {
   if (!path) throw new Error("Missing GITHUB_EVENT_PATH");
-  const eventLimit = 2e6;
-  const buffer = Buffer.alloc(eventLimit + 1);
+  const eventLimit = 3e7;
+  const chunks = [];
   const file = await (0, import_promises.open)(path, "r");
   let size = 0;
   try {
-    while (size < buffer.length) {
-      const { bytesRead } = await file.read(buffer, size, buffer.length - size, null);
+    for (; ; ) {
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, eventLimit + 1 - size));
+      const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
       if (!bytesRead) break;
       size += bytesRead;
+      if (size > eventLimit) throw new Error("Oversized GITHUB_EVENT_PATH payload");
+      chunks.push(chunk.subarray(0, bytesRead));
     }
   } finally {
     await file.close();
   }
-  if (size > eventLimit) throw new Error("Oversized GITHUB_EVENT_PATH payload");
+  const buffer = Buffer.concat(chunks, size);
   try {
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size)));
   } catch {

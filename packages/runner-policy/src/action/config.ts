@@ -1,4 +1,4 @@
-import { isMap, parseDocument } from 'yaml';
+import { isMap, isNode, parseDocument, visit } from 'yaml';
 import { isCommit, validRef } from '../references.js';
 import { validateYaml } from '../yaml-validation.js';
 import type { createRepositoryAccess } from './github.js';
@@ -25,7 +25,13 @@ function parseConfig(text: string): Config {
   const config: Config = { pins: 'warn' };
   if (!text.trim()) return config;
   const doc = parseDocument(text, { uniqueKeys: false });
-  if (doc.errors.length) throw new Error(`Invalid runner-policy config: ${doc.errors[0]!.message}`);
+  const issue = doc.errors[0] ?? doc.warnings[0];
+  if (issue) throw new Error(`Invalid runner-policy config: ${issue.message}`);
+  visit(doc, (_key, node) => {
+    if (isNode(node) && node.tag && !['tag:yaml.org,2002:str', 'tag:yaml.org,2002:null', 'tag:yaml.org,2002:bool', 'tag:yaml.org,2002:int', 'tag:yaml.org,2002:float', 'tag:yaml.org,2002:map', 'tag:yaml.org,2002:seq'].includes(node.tag)) {
+      throw new Error(`Invalid runner-policy config: unsupported YAML tag ${node.tag}`);
+    }
+  });
   if (doc.contents === null) return config;
   if (!isMap(doc.contents)) throw new Error('runner-policy config must be a mapping');
   const invalid = validateYaml(doc.contents, alias => alias.resolve(doc));
@@ -62,7 +68,7 @@ function parseConfig(text: string): Config {
   return config;
 }
 
-async function baseRef({ eventName, event, repository }: Inputs, github: Repository): Promise<string> {
+async function baseRef({ eventName, event }: Inputs, github: Repository): Promise<string> {
   let sha: unknown;
   if (/^pull_request(?:_|$)/.test(eventName)) {
     const pr = event.pull_request;
@@ -71,14 +77,12 @@ async function baseRef({ eventName, event, repository }: Inputs, github: Reposit
     sha = isRecord(event.merge_group) ? event.merge_group.base_sha : undefined;
   } else {
     const validBranch = (branch: unknown): branch is string => typeof branch === 'string' && validRef(branch);
-    const branch = validBranch(repository.default_branch)
-      ? repository.default_branch
-      : (await github.getMetadata()).default_branch;
+    const branch = (await github.getMetadata()).default_branch;
     if (!validBranch(branch)) throw new Error('Unable to determine the default branch for runner-policy config');
-    return `refs/heads/${branch}`;
+    return github.resolvePolicyCommit(`heads/${encodeURIComponent(branch)}`);
   }
   if (typeof sha !== 'string' || !isCommit(sha)) throw new Error('Missing or invalid trusted base commit SHA for runner-policy config');
-  return sha;
+  return github.resolvePolicyCommit(sha, sha);
 }
 
 export async function loadConfig(inputs: Inputs, github: Repository, log: (line: string) => void) {

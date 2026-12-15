@@ -4,7 +4,7 @@ export interface RemoteRequest { owner: string; repo: string; path: string; ref:
 export type RemoteResult = { status: 'found'; text: string; commit: string } | { status: 'not-found' } | { status: 'unavailable' } | { status: 'too-large' };
 export interface GitHubReaderOptions { token?: string; apiUrl?: string; fetch?: typeof fetch; timeoutMs?: number }
 type ReadResult = { status: 'found'; text: string; repositoryId?: string } | Exclude<RemoteResult, { status: 'found' }>;
-export type RemoteReader = ((request: RemoteRequest) => Promise<RemoteResult>) & { forRun?: () => RemoteReader; request?: (path: string, query?: string) => Promise<ReadResult> };
+export type RemoteReader = ((request: RemoteRequest) => Promise<RemoteResult>) & { forRun?: () => RemoteReader; request?: (path: string, query?: string, accept?: string) => Promise<ReadResult> };
 
 type GitHubReader = RemoteReader & { request: NonNullable<RemoteReader['request']> };
 
@@ -60,6 +60,28 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): GitHubRea
         }
         url = next;
         continue;
+      }
+      if (response.status === 403 && response.body && response.headers.get('x-ratelimit-remaining') !== '0' && !response.headers.has('retry-after')) {
+        const body = response.body.getReader();
+        const abort = () => { void body.cancel().catch(() => {}); };
+        signal.addEventListener('abort', abort, { once: true });
+        const chunks: Uint8Array[] = [];
+        let size = 0;
+        try {
+          while (size < 65536 && !signal.aborted) {
+            const { done, value } = await body.read();
+            if (done) break;
+            const part = value.subarray(0, 65536 - size);
+            chunks.push(part);
+            size += part.length;
+          }
+        } finally {
+          signal.removeEventListener('abort', abort);
+          body.releaseLock();
+          await cancel(response.body, signal);
+        }
+        const text = chunks.map(chunk => new TextDecoder().decode(chunk)).join('');
+        if (signal.aborted || /rate limit|abuse detection/i.test(text)) return { status: 'unavailable' };
       }
       if (!response.ok || !response.body || Number(response.headers.get('content-length')) > 2000000) {
         await cancel(response.body, signal);
@@ -139,12 +161,12 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): GitHubRea
   };
   }
   const reader = (request: RemoteRequest) => session()(request);
-  reader.request = async (path: string, query = ''): Promise<ReadResult> => {
+  reader.request = async (path: string, query = '', accept = 'application/vnd.github+json'): Promise<ReadResult> => {
     await acquire();
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const operation = read(path, query, 'application/vnd.github+json', controller.signal, false, undefined, true);
+      const operation = read(path, query, accept, controller.signal, false, undefined, true);
       const result = await Promise.race([operation, new Promise<ReadResult>(resolve => {
         timer = setTimeout(() => { controller.abort(); resolve({ status: 'unavailable' }); }, options.timeoutMs ?? 10000);
       })]);

@@ -1,4 +1,5 @@
 import { createGitHubReader } from '../github-reader.js';
+import { isCommit } from '../references.js';
 import { isRecord, type readInputs } from './inputs.js';
 
 type Inputs = ReturnType<typeof readInputs>;
@@ -11,6 +12,9 @@ export function createRepositoryAccess(inputs: Inputs, token: string, fetcher: t
   const query = (ref: string) => `?ref=${encodeURIComponent(ref)}`;
   const request = (path: string, ref?: string) => reader.request(repoPath + path, ref ? query(ref) : '');
 
+  // The SHA media type keeps the response small however large the commit is.
+  const requestCommit = (ref: string) => reader.request(`${repoPath}/commits/${ref}`, '', 'application/vnd.github.sha');
+
   async function readMetadata() {
     const response = await request('');
     if (response.status !== 'found') throw new Error('Repository metadata could not be read');
@@ -22,6 +26,15 @@ export function createRepositoryAccess(inputs: Inputs, token: string, fetcher: t
   let metadata: ReturnType<typeof readMetadata> | undefined;
   return {
     getMetadata: () => metadata ??= readMetadata(),
+    async resolvePolicyCommit(ref: string, expected?: string) {
+      const response = await requestCommit(ref);
+      if (response.status !== 'found') throw new Error('Trusted runner-policy commit could not be read');
+      const commit = response.text.trim().toLowerCase();
+      if (!isCommit(commit) || (expected && commit !== expected.toLowerCase())) {
+        throw new Error('Invalid trusted runner-policy commit response');
+      }
+      return commit;
+    },
     async readConfig(ref: string) {
       const response = await request(configPath, ref);
       if (response.status === 'not-found') return undefined;
@@ -38,7 +51,7 @@ export function createRepositoryAccess(inputs: Inputs, token: string, fetcher: t
     async listWorkflows() {
       const response = await request('/contents/.github/workflows', sha);
       if (response.status === 'not-found') {
-        const commit = await request(`/commits/${sha}`);
+        const commit = await requestCommit(sha);
         if (commit.status !== 'found') throw new Error('Commit is unreadable; the token needs contents: read');
         return [];
       }
