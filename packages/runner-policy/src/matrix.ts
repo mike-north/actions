@@ -97,9 +97,10 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
         combinations[i] = { ...combinations[i], ...addition }; matched = true;
       }
     }
-    if (!matched && !maybeMatched && !hasUnresolved(addition)) combinations.push({ ...addition });
+    if (!matched && !maybeMatched) combinations.push({ ...addition });
     if (hasUnresolved(addition)) {
-      mark(addition);
+      uncertain = true;
+      for (const [key, value] of Object.entries(addition)) if (hasUnresolved(value)) affected.add(key);
       for (const key of Object.keys(axes)) if (!Object.hasOwn(addition, key)) affected.add(key);
     }
     if (combinations.length > 256) throw new Error('matrix expansion limit');

@@ -4,37 +4,42 @@ export interface RemoteRequest { owner: string; repo: string; path: string; ref:
 export type RemoteResult = { status: 'found'; text: string; commit: string } | { status: 'not-found' } | { status: 'unavailable' } | { status: 'too-large' };
 export interface GitHubReaderOptions { token?: string; apiUrl?: string; fetch?: typeof fetch; timeoutMs?: number }
 type ReadResult = { status: 'found'; text: string } | Exclude<RemoteResult, { status: 'found' }>;
+export type RemoteReader = ((request: RemoteRequest) => Promise<RemoteResult>) & { forRun?: () => RemoteReader };
 
 /** Creates a bounded, credential-safe GitHub contents reader. */
-export function createGitHubReader(options: GitHubReaderOptions = {}): (request: RemoteRequest) => Promise<RemoteResult> {
+export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteReader {
   const base = new URL(options.apiUrl ?? 'https://api.github.com');
   if (base.username || base.password || base.search || base.hash || (base.protocol !== 'https:' && !(options.apiUrl && base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))) throw new Error('GitHub API URL must use HTTPS (HTTP is allowed for localhost)');
   const prefix = base.pathname.replace(/\/$/, '');
   const fetcher = options.fetch ?? globalThis.fetch;
-  const commits = new Map<string, Promise<ReadResult>>();
   let active = 0;
   const queue: (() => void)[] = [];
   async function acquire() { if (active >= 4) await new Promise<void>(resolve => queue.push(resolve)); else active++; }
   function release() { const next = queue.shift(); if (next) next(); else active--; }
-  async function read(path: string, query: string, accept: string, signal: AbortSignal): Promise<ReadResult> {
-    let url = new URL(`${prefix}${path}${query}`, base.origin);
+  async function read(path: string, query: string, accept: string, signal: AbortSignal, tagLookup = false): Promise<ReadResult | { status: 'try-heads' }> {
+    let url = new URL(base);
+    url.pathname = `${prefix}${path}`;
+    url.search = query;
     const suffix = path.replace(/^\/repos\/[^/]+\/[^/]+/, '');
     for (let redirects = 0; redirects <= 5; redirects++) {
+      if (url.origin !== base.origin) return { status: 'not-found' };
       const headers: Record<string, string> = { Accept: accept, 'X-GitHub-Api-Version': '2022-11-28' };
       if (options.token) headers.Authorization = `Bearer ${options.token}`;
       const response = await fetcher(url, { headers, redirect: 'manual', signal });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
         if (!location || redirects === 5) return { status: 'not-found' };
-        const next = new URL(location, url);
+        let next: URL;
+        try { next = new URL(location, url); } catch { return { status: 'not-found' }; }
         const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/repositories/[0-9]+${suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
         if (next.origin !== base.origin || next.username || next.password || next.hash || !expected.test(next.pathname) || next.search !== query) return { status: 'not-found' };
         url = next;
         continue;
       }
       if (response.status === 429 || response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))) return { status: 'unavailable' };
-      if ([401, 403, 404].includes(response.status)) return { status: 'not-found' };
-      if (!response.ok || !response.body) return { status: 'unavailable' };
+      if (tagLookup && [404, 422].includes(response.status)) return { status: 'try-heads' };
+      if (response.status >= 500) return { status: 'unavailable' };
+      if (!response.ok || !response.body) return { status: 'not-found' };
       if (Number(response.headers.get('content-length')) > 2000000) return { status: 'too-large' };
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
@@ -53,6 +58,9 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): (request:
     }
     return { status: 'not-found' };
   }
+  // Each lint run gets its own ref cache; standalone reads never retain resolutions.
+  function session(): RemoteReader {
+  const commits = new Map<string, Promise<ReadResult>>();
   return async request => {
     if (!validRequest(request)) return { status: 'not-found' };
     await acquire();
@@ -68,8 +76,9 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): (request:
           if (!pending) {
             pending = (async () => {
               const encoded = encodeURIComponent(request.ref);
-              const tag = await read(`${repo}/commits/tags/${encoded}`, '', 'application/vnd.github.sha', controller.signal);
-              return tag.status === 'not-found' ? read(`${repo}/commits/heads/${encoded}`, '', 'application/vnd.github.sha', controller.signal) : tag;
+              const tag = await read(`${repo}/commits/tags/${encoded}`, '', 'application/vnd.github.sha', controller.signal, true);
+              const resolved = tag.status === 'try-heads' ? await read(`${repo}/commits/heads/${encoded}`, '', 'application/vnd.github.sha', controller.signal) : tag;
+              return resolved.status === 'try-heads' ? { status: 'not-found' } : resolved;
             })();
             commits.set(key, pending);
           }
@@ -79,10 +88,14 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): (request:
           if (!isCommit(commit)) return { status: 'not-found' };
         }
         const content = await read(`${repo}/contents/${request.path.split('/').map(encodeURIComponent).join('/')}`, `?ref=${encodeURIComponent(commit)}`, 'application/vnd.github.raw+json', controller.signal);
-        return content.status === 'found' ? { ...content, commit } : content;
+        return content.status === 'found' ? { ...content, commit } : content.status === 'try-heads' ? { status: 'not-found' } : content;
       };
       return await Promise.race([operation(), new Promise<RemoteResult>(resolve => { timer = setTimeout(() => { controller.abort(); resolve({ status: 'unavailable' }); }, options.timeoutMs ?? 10000); })]);
     } catch { return { status: 'unavailable' }; }
     finally { if (timer) clearTimeout(timer); release(); }
   };
+  }
+  const reader: RemoteReader = request => session()(request);
+  reader.forRun = session;
+  return reader;
 }

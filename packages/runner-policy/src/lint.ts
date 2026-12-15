@@ -5,14 +5,14 @@ import { matrices } from './matrix.js';
 import { validateYaml } from './yaml-validation.js';
 import { isCommit, validRequest } from './references.js';
 import type { Visibility } from './visibility.js';
-import type { RemoteRequest, RemoteResult } from './github-reader.js';
+import type { RemoteRequest, RemoteResult, RemoteReader } from './github-reader.js';
 
 export interface LintOptions {
   visibility: Visibility;
   readFile: (repoRelativePath: string) => Promise<string | undefined>;
   entryFiles: readonly string[];
   classifyOptions?: ClassifyOptions;
-  readRemote?: (request: RemoteRequest) => Promise<RemoteResult>;
+  readRemote?: RemoteReader;
   unavailable?: 'warn';
   /** Trusted exceptions; callers are responsible for loading these from base-commit configuration. */
   allowUnresolved?: readonly string[];
@@ -42,6 +42,7 @@ type Workflow = { commit?: string; data: Record<string, unknown>; lines: Map<str
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean; unavailable?: boolean; limit?: boolean };
 
 export async function lint(options: LintOptions): Promise<LintResult> {
+  const readRemote = options.readRemote?.forRun?.() ?? options.readRemote;
   const result: LintResult = { jobs: [], violations: [], warnings: [] };
   const seen = new Set<string>();
   const cache = new Map<string, Promise<LoadResult>>();
@@ -82,11 +83,11 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       let commit: string | undefined;
       if (remote) {
         let response: RemoteResult;
-        try { response = options.readRemote ? await options.readRemote(remote) : { status: 'unavailable' }; }
+        try { response = readRemote ? await readRemote(remote) : { status: 'unavailable' }; }
         catch { response = { status: 'unavailable' }; }
         if (response.status === 'too-large') return { error: 'Workflow exceeds size limit', line: 1, read: false, limit: true };
         if (response.status !== 'found') return { error: 'Workflow could not be read', line: 1, read: true, unavailable: response.status === 'unavailable' };
-        if (!isCommit(response.commit ?? '')) return { error: 'Workflow commit is unreadable', line: 1, read: true };
+        if (!isCommit(response.commit ?? '') || isCommit(remote.ref) && response.commit.toLowerCase() !== remote.ref.toLowerCase()) return { error: 'Workflow commit is unreadable', line: 1, read: true };
         commit = response.commit;
         text = response.text;
       } else {

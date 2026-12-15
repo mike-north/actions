@@ -59,10 +59,10 @@ test('annotations escape commands and properties', () => {
 });
 
 test('reader resolves refs, permits only verified redirects, and classifies responses', async () => {
-  const calls: { url: string; accept: string | null }[] = [];
+  const calls: { url: string; accept: string | null; authorization: string | null }[] = [];
   const reader = createGitHubReader({ token: 'secret', fetch: async (input, init) => {
     const url = String(input);
-    calls.push({ url, accept: new Headers(init?.headers).get('accept') });
+    calls.push({ url, accept: new Headers(init?.headers).get('accept'), authorization: new Headers(init?.headers).get('authorization') });
     if (url.includes('/commits/tags/')) return new Response(sha);
     if (url.includes('/repos/')) return new Response(null, { status: 301, headers: { location: `https://api.github.com/repositories/123/contents/.github/workflows/a%20b.yml?ref=${sha}` } });
     return new Response('ok');
@@ -72,8 +72,7 @@ test('reader resolves refs, permits only verified redirects, and classifies resp
   assert.match(calls[0]!.url, /commits\/tags\/feature%2Fx/);
   assert.equal(calls[0]!.accept, 'application/vnd.github.sha');
   assert.match(calls[1]!.url, new RegExp(`a%20b.yml\\?ref=${sha}`));
-  await reader(request);
-  assert.equal(calls.filter(c => c.url.includes('/commits/')).length, 1);
+  assert.equal(calls[2]!.authorization, 'Bearer secret');
   for (const location of ['http://127.0.0.1:8080/file', `https://api.github.com/repositories/123/contents/other?ref=${sha}`, `https://api.github.com/repositories/123/contents/x?ref=other`]) {
     let count = 0;
     const read = createGitHubReader({ fetch: async () => { count++; return new Response(null, { status: 302, headers: { location } }); } });
@@ -193,7 +192,7 @@ test('reader tries tags before branches and skips resolution for commit refs', a
   const reader = createGitHubReader({ fetch: async input => {
     const url = String(input);
     calls.push(url);
-    if (url.includes('/commits/tags/')) return new Response(null, { status: 404 });
+    if (url.includes('/commits/tags/')) return new Response(null, { status: 422 });
     if (url.includes('/commits/heads/')) return new Response(sha);
     return new Response('workflow');
   } });
@@ -206,4 +205,98 @@ test('reader tries tags before branches and skips resolution for commit refs', a
   await reader({ ...request, ref: sha });
   assert.equal(calls.length, 1);
   assert.match(calls[0]!, /contents\/x/);
+});
+
+test('include-only rows retain concrete runners beside unresolved cells', async () => {
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => 'on: push\njobs:\n  call:\n    strategy:\n      matrix: {include: [{runner: self-hosted, flavor: "${{ vars.FLAVOR }}"}]}\n    runs-on: ${{ matrix.runner }}\n', allowUnresolved: ['main.yml:call'] });
+  assert.ok(result.violations.some(f => f.reason === 'runner' && f.runsOn === 'self-hosted'));
+});
+
+test('base paths cannot change the initial request origin', async () => {
+  const urls: string[] = [];
+  const reader = createGitHubReader({ apiUrl: 'https://api.github.com//other.example', token: 'secret', fetch: async (input, init) => {
+    urls.push(String(input));
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer secret');
+    return new Response('ok');
+  } });
+  assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'found');
+  assert.equal(urls.length, 1);
+  assert.equal(new URL(urls[0]!).origin, 'https://api.github.com');
+});
+
+test('ref resolutions are shared within a lint run but refreshed between runs', async () => {
+  const next = 'b'.repeat(40);
+  let current = sha;
+  let lookups = 0;
+  const reader = createGitHubReader({ fetch: async input => {
+    const url = String(input);
+    if (url.includes('/commits/tags/')) { lookups++; return new Response(null, { status: 422 }); }
+    if (url.includes('/commits/heads/')) return new Response(current);
+    return new Response(reusable(url.includes(next) ? 'self-hosted' : 'ubuntu-latest'));
+  } });
+  const text = `on: push\njobs:\n  one: {uses: ${call}}\n  two: {uses: Acme/Repo/.github/workflows/b.yml@feature/x}\n`;
+  const run = () => lint({ visibility: 'public', entryFiles: [main], readFile: async () => text, readRemote: reader, requireShaPins: 'off' });
+  assert.equal((await run()).violations.length, 0);
+  assert.equal(lookups, 1);
+  current = next;
+  assert.ok((await run()).violations.some(f => f.runsOn === 'self-hosted'));
+  assert.equal(lookups, 2);
+});
+
+test('SHA pins reject substituted commits before parsing or visiting children', async () => {
+  let calls = 0;
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(`Acme/Repo/.github/workflows/a.yml@${sha}`), readRemote: async () => {
+    calls++;
+    return { status: 'found', commit: 'b'.repeat(40), text: entry('./.github/workflows/b.yml').replace('on: push', 'on: workflow_call') };
+  }, unavailable: 'warn' });
+  assert.equal(result.violations[0]?.reason, 'remote-unreadable');
+  assert.equal(calls, 1);
+});
+
+test('permanent HTTP errors and malformed redirects remain violations in warning mode', async () => {
+  for (const status of [400, 422, 302]) {
+    let calls = 0;
+    const reader = createGitHubReader({ fetch: async () => {
+      calls++;
+      return new Response(null, { status, headers: status === 302 ? { location: 'http://[' } : {} });
+    } });
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(`Acme/Repo/.github/workflows/a.yml@${sha}`), readRemote: reader, unavailable: 'warn' });
+    assert.equal(result.violations[0]?.reason, 'remote-unreadable', String(status));
+    assert.equal(calls, 1);
+  }
+});
+
+test('missing refs and repositories follow GitHub lookup statuses without caching failures across runs', async () => {
+  for (const missing of [404, 422]) {
+    const paths: string[] = [];
+    let present = false;
+    const reader = createGitHubReader({ fetch: async input => {
+      const url = new URL(String(input));
+      paths.push(url.pathname);
+      if (url.pathname.includes('/commits/tags/')) return new Response(null, { status: missing });
+      if (url.pathname.includes('/commits/heads/')) return present ? new Response(sha) : new Response(null, { status: missing });
+      return new Response(reusable('ubuntu-latest'));
+    } });
+    const run = () => lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: reader, requireShaPins: 'off' });
+    assert.equal((await run()).violations[0]?.reason, 'remote-unreadable');
+    present = true;
+    assert.equal((await run()).violations.length, 0);
+    assert.equal(paths.filter(path => path.includes('/commits/tags/')).length, 2);
+    assert.equal(paths.filter(path => path.includes('/commits/heads/')).length, 2);
+  }
+});
+
+test('renamed repository redirects preserve commit and contents paths, query, and credentials', async () => {
+  const calls: string[] = [];
+  const reader = createGitHubReader({ token: 'secret', fetch: async (input, init) => {
+    const url = new URL(String(input));
+    calls.push(url.href);
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer secret');
+    if (url.pathname.startsWith('/repos/')) return new Response(null, { status: 301, headers: { location: `https://api.github.com${url.pathname.replace('/repos/a/b/', '/repositories/123/')}${url.search}` } });
+    return new Response(url.pathname.includes('/commits/') ? sha : 'ok');
+  } });
+  assert.deepEqual(await reader({ owner: 'a', repo: 'b', path: 'x', ref: 'main' }), { status: 'found', text: 'ok', commit: sha });
+  assert.equal(calls.length, 4);
+  assert.match(calls[1]!, /repositories\/123\/commits\/tags\/main$/);
+  assert.match(calls[3]!, new RegExp(`repositories/123/contents/x\\?ref=${sha}$`));
 });
