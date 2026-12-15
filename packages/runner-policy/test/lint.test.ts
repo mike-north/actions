@@ -77,7 +77,7 @@ test('matrix include and exclude follow original combinations', () => {
     { fruit: 'banana' }, { fruit: 'banana', color: 'yellow' },
   ]);
   assert.deepEqual(matrices({ include: [{ a: 1 }, { a: 2 }] }, {}), [{ a: 1 }, { a: 2 }]);
-  assert.deepEqual(matrices({ x: '\${{ vars.x }}' }, {}), [unresolved]);
+  assert.deepEqual(matrices({ x: '\${{ vars.x }}' }, {}), [{ x: unresolved }]);
 });
 
 test('the first matrix include can select a forbidden runner', async () => {
@@ -207,6 +207,34 @@ test('unresolved matrix axes only affect runners that use or match them', async 
   }
   const shortCircuit = await lintText(`${base}    runs-on: \${{ matrix.os || (matrix.suite != 'stable' && 'self-hosted') }}\n`);
   assert.equal(shortCircuit.violations.length, 0);
+});
+
+test('whole unresolved axes preserve known runner combinations', async () => {
+  const base = `on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n        suite: \${{ fromJSON(vars.CI_SUITES) }}\n`;
+  for (const visibility of ['public', 'private'] as const) {
+    const result = await lint({ visibility, entryFiles: [main], readFile: async () => `${base}    runs-on: \${{ matrix.os }}\n` });
+    assert.deepEqual(result.jobs.map(job => job.runsOn), ['ubuntu-latest', 'windows-latest']);
+    assert.deepEqual(result.violations.map(v => v.runsOn), visibility === 'private' ? ['ubuntu-latest', 'windows-latest'] : []);
+  }
+  const dependent = await lintText(`${base}    runs-on: \${{ matrix.suite }}\n`);
+  assert.equal(dependent.violations[0]?.class, 'unknown');
+  for (const kind of ['include', 'exclude']) {
+    const matching = await lintText(`${base}        ${kind}: [{suite: unit}]\n    runs-on: \${{ matrix.os }}\n`);
+    assert.equal(matching.violations[0]?.class, 'unknown', kind);
+  }
+});
+
+test('equality resolves matching primitive types only', async () => {
+  const scope = { inputs: {}, matrix: {} };
+  for (const [source, expected] of [
+    ["'Ubuntu' == 'ubuntu'", true], ["'a' == 'b'", false],
+    ['true == true', true], ['true == false', false], ['1 == 1.0', true], ['1 == 2', false], ['null == null', true],
+    ["'1' == 1", unresolved], ['false == 0', unresolved], ['null == false', unresolved],
+    ['vars.x == vars.y', unresolved], ["fromJSON('[]') == fromJSON('[]')", unresolved],
+  ] as const) assert.equal(expression(source, scope), expected, source);
+  const result = await lintText(`on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        experimental: [true]\n    runs-on: \${{ matrix.experimental == true && 'ubuntu-latest' || 'self-hosted' }}\n`);
+  assert.equal(result.violations.length, 0);
+  assert.equal(result.jobs[0]?.runsOn, 'ubuntu-latest');
 });
 
 test('ordinary workflow scalars and aliases are accepted', async () => {

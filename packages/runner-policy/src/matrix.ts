@@ -30,7 +30,7 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
   const matrix = normalize(resolved);
   if (!matrix) return [unresolved];
   const { include = [], exclude = [], ...axes } = matrix;
-  if (!Array.isArray(include) || !include.every(record) || !Array.isArray(exclude) || !exclude.every(record) || Object.values(axes).some(v => !Array.isArray(v))) return [unresolved];
+  if (!Array.isArray(include) || !include.every(record) || !Array.isArray(exclude) || !exclude.every(record) || Object.values(axes).some(v => v !== unresolved && !Array.isArray(v))) return [unresolved];
   const additions = include.map(normalize);
   const exclusions = exclude.map(normalize);
   if (additions.some(v => !v) || exclusions.some(v => !v)) return [unresolved];
@@ -40,7 +40,7 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
   for (const entry of [...included, ...excluded]) {
     if (hasUnresolved(entry) || Object.keys(entry).some(key => Object.hasOwn(axes, key) && hasUnresolved(axes[key]))) return [unresolved];
   }
-  const axisEntries = Object.entries(axes) as [string, unknown[]][];
+  const axisEntries = Object.entries(axes).map(([key, values]) => [key, values === unresolved ? [unresolved] : values as unknown[]] as const);
   const combinations: Record<string, unknown>[] = [];
   let expansionWork = 0;
   let exceeded = false;
