@@ -70,7 +70,8 @@ jobs:
 ```
 
 The gate reads every workflow in the repo at the commit being tested, so it covers workflows
-other than this one. Keep `timeout-minutes` under 60, because the runner host stops any job
+other than this one. A reusable workflow that nothing in the repo calls is the exception: its
+runners are checked only in the repos that call it. Keep `timeout-minutes` under 60, because the runner host stops any job
 at about an hour.
 
 ### If the repo already has CI
@@ -83,7 +84,15 @@ ones:
   workflow's runner input if it has one. Otherwise change the called workflow and update the
   SHA you call it by, or stop using it.
 
-Then add the `gate` job to your workflow, or use the separate check.
+Then add the `gate` job to your workflow, or use the separate check. If the workflow sets
+`permissions`, make sure the `gate` job gets `contents: read`:
+
+```yaml
+gate:
+  permissions:
+    contents: read
+  uses: mike-north/actions/.github/workflows/gate.yml@<40-char sha> # v0.1.0
+```
 
 ### The separate check
 
@@ -193,12 +202,13 @@ The other repo must have the same owner as this one. Two separate things need ac
   and choose **Accessible from repositories owned by** your user.
 - The check, to read it. Use the separate check and give its step a `token`. That token
   replaces the default one, so it needs contents read on both repos. The gate workflow has no
-  token input.
+  token input. If `gate / gate` is already required, add the separate check first, see it pass,
+  change the required check in the ruleset to `runner-policy`, and only then remove the gate.
 
-If you would rather not create a token, an exception also makes the check pass, but then
-nothing checks the jobs in that workflow. Read it yourself at the pinned SHA, with the inputs
-you pass, along with every workflow it calls. Each of those calls must be pinned to a full SHA
-too, or its runner can change without you noticing. Do this again whenever the SHA changes:
+If you would rather not create a token, an exception turns the "could not be read" failure
+for that job into a warning, but then nothing checks the jobs in that workflow. Read it yourself at the pinned SHA, with the inputs
+you pass, along with every workflow it calls. A call to a workflow in another repo must be
+pinned to a full SHA too, or its runner can change without you noticing. Do this again whenever the SHA changes:
 
 ```yaml
 allow-unresolved:
@@ -211,7 +221,8 @@ The rule reverses for public repos: every job must use a GitHub-hosted runner, b
 outside contributors could otherwise run code on your hosts. Do these in order:
 
 1. While the repo is still private, merge a pull request that removes every
-   `pull_request_target` trigger. Outside pull requests can start those workflows without your
+   `pull_request_target` trigger. If it is a workflow's only trigger, delete the workflow or
+   give it another trigger. Outside pull requests can start those workflows without your
    approval.
 2. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
    are still going. Delete the repo's secrets for reading other private repos, and revoke
