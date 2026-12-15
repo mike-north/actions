@@ -1,4 +1,4 @@
-import { LineCounter, isMap, parseDocument } from 'yaml';
+import { LineCounter, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from './classify.js';
 import { resolve, unresolved } from './expressions.js';
 import { matrices } from './matrix.js';
@@ -15,6 +15,27 @@ export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean };
+
+// Reject YAML constructs and scalars whose meaning differs between YAML readers.
+function ambiguousYaml(node: unknown, key = false): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (isAlias(node) || 'anchor' in node && !!node.anchor) return true;
+  if (isMap(node)) {
+    const keys = new Set<string>();
+    for (const pair of node.items) {
+      if (!isScalar(pair.key) || typeof pair.key.value !== 'string') return true;
+      const name = pair.key.value.toLowerCase();
+      if (name === '<<' || keys.has(name)) return true;
+      keys.add(name);
+      if (ambiguousYaml(pair.key, true) || ambiguousYaml(pair.value)) return true;
+    }
+  } else if (isSeq(node)) return node.items.some(item => ambiguousYaml(item));
+  else if (isScalar(node)) {
+    if (typeof node.value === 'number' && (!Number.isSafeInteger(node.value) || !/^[-+]?(?:0|[1-9][0-9]*)$/.test(node.source ?? ''))) return true;
+    if (!key && node.type === 'PLAIN' && typeof node.value === 'string' && /^(?:y|n|yes|no|on|off|[-+]?0[0-9_]+|[-+]?\d[\d_]*:[\d_:]+|\d{4}-\d\d-\d\d(?:[Tt ].*)?)$/i.test(node.value)) return true;
+  }
+  return false;
+}
 
 export async function lint(options: LintOptions): Promise<LintResult> {
   const result: LintResult = { jobs: [], violations: [], warnings: [] };
@@ -45,6 +66,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const offset = doc.errors[0]?.pos[0] ?? 0;
           return { error: doc.errors.length ? `Invalid workflow YAML: ${doc.errors[0]!.message}` : 'Workflow must be a mapping', line: counter.linePos(offset).line, read: false };
         }
+        if (ambiguousYaml(doc.contents)) return { error: 'Ambiguous workflow YAML', line: 1, read: false };
         const data: unknown = doc.toJS();
         if (!record(data)) return { error: 'Workflow must be a mapping', line: 1, read: false };
         const lines = new Map<string, number>();
@@ -117,6 +139,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       if (!validJob(file, workflow, id, raw, jobChain)) continue;
       const hasRuns = Object.hasOwn(raw, 'runs-on');
       const strategy = record(raw.strategy) ? raw.strategy : {};
+      try {
       for (const matrix of matrices(strategy.matrix, inputs, charge)) {
         if (++work > 10000) {
           if (!capped) { problem(file, line, jobChain, 'Workflow evaluation limit exceeded'); capped = true; }
@@ -159,6 +182,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         if (!record(provided)) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
         await visit(path, callee, { ...defaults(call.inputs), ...provided }, [...jobChain, uses], [...stack, path]);
       }
+      } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }
     }
   }
   for (const file of options.entryFiles) {

@@ -1,3 +1,39 @@
+function distinctJsonKeys(text: string): boolean {
+  const objects: (Set<string> | null)[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      const start = i++;
+      while (i < text.length && text[i] !== '"') { if (text[i] === '\\') i++; i++; }
+      let next = i + 1;
+      while (/\s/.test(text[next] ?? '')) next++;
+      if (text[next] === ':' && objects.at(-1)) {
+        const key = (JSON.parse(text.slice(start, i + 1)) as string).toLowerCase();
+        const keys = objects.at(-1)!;
+        if (keys.has(key)) return false;
+        keys.add(key);
+      }
+    } else if (char === '-' || char !== undefined && /[0-9]/.test(char)) {
+      const token = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/.exec(text.slice(i))?.[0];
+      if (!token || !/^-?(?:0|[1-9]\d*)$/.test(token) || !Number.isSafeInteger(Number(token))) return false;
+      i += token.length - 1;
+    } else if (char === '{') objects.push(new Set());
+    else if (char === '[') objects.push(null);
+    else if (char === '}' || char === ']') objects.pop();
+  }
+  return true;
+}
+
+function safeJson(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isSafeInteger(value);
+  if (Array.isArray(value)) return value.every(safeJson);
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value);
+    return new Set(entries.map(([key]) => key.toLowerCase())).size === entries.length && entries.every(([, v]) => safeJson(v));
+  }
+  return true;
+}
+
 // A sentinel is necessary: null is a valid expression value.
 export const unresolved = Symbol('unresolved');
 type Scope = { inputs: unknown; matrix: unknown };
@@ -37,7 +73,7 @@ export function expression(source: string, scope: Scope): unknown {
     let value: unknown;
     if (token === '(') { value = or(); if (!take(')')) invalid = true; }
     else if (token.startsWith("'")) value = token.slice(1, -1).replace(/''/g, "'");
-    else if (/^-?(?:\d|\.)/.test(token)) value = Number(token);
+    else if (/^-?(?:\d|\.)/.test(token)) value = /^-?(?:0|[1-9]\d*)$/.test(token) && Number.isSafeInteger(Number(token)) ? Number(token) : unresolved;
     else if (/^[a-z_]/i.test(token)) {
       const name = token.toLowerCase();
       if (take('(')) {
@@ -49,7 +85,7 @@ export function expression(source: string, scope: Scope): unknown {
         if (!take(')')) invalid = true;
         const arg = args[0];
         if (name !== 'fromjson' || args.length !== 1 || typeof arg !== 'string') value = unresolved;
-        else { try { value = JSON.parse(arg) as unknown; } catch { value = unresolved; } }
+        else { try { value = JSON.parse(arg) as unknown; if (!safeJson(value) || !distinctJsonKeys(arg)) value = unresolved; } catch { value = unresolved; } }
       } else if (name === 'true') value = true;
       else if (name === 'false') value = false;
       else if (name === 'null') value = null;
@@ -80,20 +116,38 @@ export function expression(source: string, scope: Scope): unknown {
 export function resolve(value: unknown, scope: Scope, preserve = false, charge: (amount: number) => void = () => {}): unknown {
   if (typeof value === 'string') {
     if (value.includes('${{')) charge(value.length);
-    const pattern = /\$\{\{([\s\S]*?)\}\}/g;
-    const matches = [...value.matchAll(pattern)];
-    if (!matches.length) return value.includes('${{') ? (preserve ? value : unresolved) : value;
-    if (matches.length === 1 && matches[0]![0] === value) {
-      const result = expression(matches[0]![1]!, scope);
+    const matches: { start: number; end: number; body: string }[] = [];
+    let cursor = 0;
+    while (cursor < value.length) {
+      const start = value.indexOf('${{', cursor);
+      if (start < 0) break;
+      let quoted = false;
+      let end = start + 3;
+      for (; end < value.length; end++) {
+        if (value[end] === "'") {
+          if (quoted && value[end + 1] === "'") { end++; continue; }
+          quoted = !quoted;
+        } else if (!quoted && value[end] === '}' && value[end + 1] === '}') break;
+      }
+      if (end >= value.length) return preserve ? value : unresolved;
+      matches.push({ start, end: end + 2, body: value.slice(start + 3, end) });
+      cursor = end + 2;
+    }
+    if (!matches.length) return value;
+    if (matches.length === 1 && matches[0]!.start === 0 && matches[0]!.end === value.length) {
+      const result = expression(matches[0]!.body, scope);
       return result === unresolved && preserve ? value : result;
     }
-    let failed = false;
-    const result = value.replace(pattern, (original, body: string) => {
-      const part = expression(body, scope);
-      if (part === unresolved || typeof part === 'object' && part !== null) { failed = true; return original; }
-      return part === null ? '' : String(part);
-    });
-    return failed || result.includes('${{') ? (preserve ? result : unresolved) : result;
+    let result = '';
+    let previous = 0;
+    for (const match of matches) {
+      const part = expression(match.body, scope);
+      if (part === unresolved || typeof part === 'object' && part !== null || typeof part === 'number') return preserve ? value : unresolved;
+      result += value.slice(previous, match.start) + (part === null ? '' : String(part));
+      previous = match.end;
+    }
+    result += value.slice(previous);
+    return result.includes('${{') ? (preserve ? result : unresolved) : result;
   }
   if (Array.isArray(value)) return value.map(v => resolve(v, scope, preserve, charge));
   if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v, scope, preserve, charge)]));

@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lint, lintDirectory } from '../src/index.js';
 import { expression, unresolved } from '../src/expressions.js';
@@ -56,7 +60,7 @@ test('matrix include and exclude follow original combinations', () => {
     { fruit: 'banana' }, { fruit: 'banana', color: 'yellow' },
   ]);
   assert.deepEqual(matrices({ include: [{ a: 1 }, { a: 2 }] }, {}), [{ a: 1 }, { a: 2 }]);
-  assert.deepEqual(matrices({ x: '${{ vars.x }}' }, {}), [unresolved]);
+  assert.deepEqual(matrices({ x: '\${{ vars.x }}' }, {}), [unresolved]);
 });
 
 test('parse and structural errors fail closed', async () => {
@@ -77,7 +81,7 @@ jobs:
   invalid:
     uses: ./.github/workflows/invalid.yml
   unresolved:
-    runs-on: "${"${{ vars.runner }}"}"
+    runs-on: "${"\${{ vars.runner }}"}"
 `,
     '.github/workflows/cycle.yml': `on: workflow_call
 jobs:
@@ -155,6 +159,7 @@ test('long expression scans are bounded by the evaluation budget', async () => {
   const result = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ 'ubuntu-latest'${' '.repeat(1000001)} }}\n`);
   assert.equal(result.violations.length, 1);
   assert.match(result.violations[0]!.message, /complex|limit/);
+  assert.deepEqual(locations(result.violations), [{ file: main, line: 4, chain: ['job "test"'] }]);
 });
 
 test('uncalled reusable workflows validate every job structure', async () => {
@@ -225,4 +230,114 @@ jobs:
 `);
   assert.equal(result.violations.length, 1);
   assert.deepEqual([result.violations[0]!.chain, result.violations[0]!.runsOn], [['job "test"'], 'self-hosted']);
+});
+
+
+test('JSON key collisions and unsafe numbers cannot select an allowed runner', async () => {
+  for (const json of ['{"Runner":"ubuntu-latest","runner":"self-hosted"}', '{"nested":{"X":1,"x":2},"runner":"ubuntu-latest"}', '{"runner":"ubuntu-latest","runner":"self-hosted"}', '{"n":9007199254740993,"runner":"ubuntu-latest"}', '{"n":1.0000000000000001,"runner":"ubuntu-latest"}']) {
+    const result = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ fromJSON('${json}').runner }}\n`);
+    assert.equal(result.violations[0]?.class, 'unknown', json);
+  }
+});
+
+test('delimiter scanning respects quotes and stops on an unfinished expression', async () => {
+  const safe = await lintText("on: push\njobs:\n  test:\n    runs-on: \${{ 'ubuntu-latest' || '}}' }}\n");
+  assert.equal(safe.violations.length, 0);
+  const unfinished = await lintText(`on: push\njobs:\n  test:\n    runs-on: '${'\${{'.repeat(333000)}'\n`);
+  assert.equal(unfinished.violations[0]?.class, 'unknown');
+});
+
+test('nested matrix mappings compare structurally for include and exclude', async () => {
+  const result = await lintText(`on: push
+jobs:
+  test:
+    runs-on: \${{ matrix.enabled && matrix.runner || 'ubuntu-latest' }}
+    strategy:
+      matrix:
+        enabled: [true]
+        config: [{x: 1, y: {A: 2, b: 3}}]
+        include: [{config: {y: {B: 3, a: 2}, X: 1}, runner: self-hosted}]
+`);
+  assert.equal(result.violations[0]?.runsOn, 'self-hosted');
+  assert.deepEqual(matrices({ config: [{ x: 1, y: 2 }], exclude: [{ config: { Y: 2, X: 1 } }], include: [{ config: { x: 3 } }] }, {}), [{ config: { x: 3 } }]);
+});
+
+test('ambiguous YAML and numeric string conversion fail closed', async () => {
+  for (const extra of ['    enabled: yes', '    value: 012', '    value: 2020-01-01', '    value: &anchor safe\n    other: *anchor', '    value: {<<: {runner: self-hosted}}', '    Value: safe\n    value: self-hosted', '    value: 9007199254740993', '    value: 1.0000000000000001']) {
+    const result = await lintText(`on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n${extra}\n`);
+    assert.equal(result.violations.length, 1, extra);
+  }
+  const result = await lintText("on: push\njobs:\n  test:\n    runs-on: ubuntu-\${{ 1e3 }}\n");
+  assert.equal(result.violations[0]?.class, 'unknown');
+});
+
+test('dispatch false and reusable input values retain their origins', async () => {
+  const dispatch = await lintText(`on:
+  workflow_dispatch:
+    inputs:
+      flag: {type: boolean}
+jobs:
+  test:
+    runs-on: \${{ inputs.flag && 'ubuntu-latest' || 'self-hosted' }}
+`);
+  assert.deepEqual(dispatch.violations.map(v => [v.file, v.line, v.chain, v.runsOn, v.class]), [[main, 7, ['job "test"'], 'self-hosted', 'self-hosted']]);
+  const callee = '.github/workflows/reuse.yml';
+  for (const [withLine, defaultValue, expected, runnerClass] of [
+    ['', 'self-hosted', 'self-hosted', 'self-hosted'],
+    ['    with: {runner: "\${{ vars.RUNNER }}"}\n', 'ubuntu-latest', '\${{ inputs.runner }}', 'unknown'],
+  ]) {
+    const files: Record<string, string> = {
+      [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n${withLine}`,
+      [callee]: `on:\n  workflow_call:\n    inputs:\n      runner: {type: string, default: ${defaultValue}}\njobs:\n  unit:\n    runs-on: \${{ inputs.runner }}\n`,
+    };
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+    assert.deepEqual(result.violations.map(v => [v.file, v.line, v.chain, v.runsOn, v.class]), [[callee, 7, ['job "call"', './.github/workflows/reuse.yml', 'job "unit"'], expected, runnerClass]]);
+  }
+});
+
+test('evaluation budget reports the callee job and field', async () => {
+  const callee = '.github/workflows/reuse.yml';
+  const files: Record<string, string> = {
+    [main]: 'on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n',
+    [callee]: `on: workflow_call\njobs:\n  unit:\n    runs-on: \${{ 'ubuntu-latest'${' '.repeat(1000001)} }}\n`,
+  };
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+  assert.deepEqual(locations(result.violations), [{ file: callee, line: 4, chain: ['job "call"', './.github/workflows/reuse.yml', 'job "unit"'] }]);
+});
+
+test('directory loader rejects special files and paths outside the repository', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'runner-policy-'));
+  const outside = await mkdtemp(join(tmpdir(), 'runner-policy-outside-'));
+  try {
+    const dir = join(root, '.github', 'workflows');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(outside, 'external.yml'), 'on: push\njobs: {}');
+    await symlink(join(outside, 'external.yml'), join(dir, 'external.yml'));
+    await mkdir(join(dir, 'folder.yml'));
+    await writeFile(join(dir, 'safe.txt'), 'on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n');
+    await symlink('safe.txt', join(dir, 'internal.yml'));
+    const result = await lintDirectory(root, { visibility: 'public' });
+    assert.deepEqual(result.violations.map(v => v.file), ['.github/workflows/external.yml', '.github/workflows/folder.yml']);
+    assert.ok(result.violations.every(v => /read/.test(v.message)));
+    await rm(dir, { recursive: true });
+    await symlink(outside, dir);
+    const odd = await lintDirectory(root, { visibility: 'public' });
+    assert.deepEqual(odd.violations.map(v => v.file), ['.github/workflows']);
+  } finally { await rm(root, { recursive: true, force: true }); await rm(outside, { recursive: true, force: true }); }
+});
+
+test('directory loader rejects FIFOs without blocking', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'runner-policy-fifo-'));
+  try {
+    const dir = join(root, '.github', 'workflows');
+    await mkdir(dir, { recursive: true });
+    try { execFileSync('mkfifo', [join(dir, 'fifo.yml')]); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EPERM' || (error as NodeJS.ErrnoException).code === 'ENOENT') { t.skip('mkfifo process unavailable'); return; }
+      throw error;
+    }
+    const result = await lintDirectory(root, { visibility: 'public' });
+    assert.equal(result.violations[0]?.file, '.github/workflows/fifo.yml');
+    assert.match(result.violations[0]!.message, /read/);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

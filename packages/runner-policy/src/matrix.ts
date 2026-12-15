@@ -1,7 +1,14 @@
 import { hasUnresolved, resolve, unresolved } from './expressions.js';
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+function equal(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equal(v, b[i]));
+  if (record(a) && record(b)) {
+    const left = normalize(a), right = normalize(b);
+    return !!left && !!right && Object.keys(left).length === Object.keys(right).length && Object.keys(left).every(k => Object.hasOwn(right, k) && equal(left[k], right[k]));
+  }
+  return a === b;
+}
 
 // Matrix variable names are case-insensitive. Reject ambiguous mappings.
 function normalize(value: Record<string, unknown>): Record<string, unknown> | undefined {
