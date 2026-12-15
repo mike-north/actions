@@ -53,11 +53,27 @@ test('expression language short circuits and fails closed', () => {
   assert.equal(expression("format('{0}', 'ubuntu-latest')", scope), unresolved);
   for (const op of ['!=', '<', '>', '<=', '>=']) {
     assert.equal(expression(`'ok' || (1 ${op} 2 && 'bad')`, scope), 'ok', op);
-    assert.equal(expression(`1 ${op} 2`, scope), unresolved, op);
-    assert.equal(expression(`'a' == 'a' ${op} 2`, scope), unresolved, op);
   }
   assert.equal(expression("'ok' || !true", scope), 'ok');
-  assert.equal(expression('!true', scope), unresolved);
+  assert.equal(expression('!true', scope), false);
+});
+
+test('operators resolve certain values and preserve uncertainty', () => {
+  const base = { inputs: {}, matrix: {} };
+  const scope = { inputs: { prefix: resolve('corp-${{ vars.x }}', base), empty: resolve('${{ vars.x }}suffix', base), inf: resolve('Inf${{ vars.x }}', base), nan: NaN, array: [], object: {} }, matrix: {} };
+  const cases: [string, unknown][] = [
+    ['!false', true], ['!0', true], ['!-0', true], ["!''", true], ['!null', true], ['!inputs.nan', true],
+    ['!inputs.array', false], ['!inputs.object', false], ['!inputs.prefix', false], ['!inputs.empty', unresolved], ['!vars.x', unresolved], ['!!true', true],
+    ["'ABC' == 'abc'", true], ["'K' == 'k'", true], ['null == false', true], ['true == 1', true], ["'' == 0", true], ["'-12.5' == -12.5", true],
+    ["'abc' == 1", false], ["'Infinity' == 1", unresolved], ["'NaN' == 1", unresolved], ["' 1' == 1", unresolved], ["'1e2' == 100", unresolved],
+    ['inputs.prefix == 0', false], ['inputs.inf == 0', unresolved], ['inputs.empty == 0', unresolved], ['inputs.array == inputs.array', unresolved],
+    ['1 != 2', true], ['1 != 1', false], ['vars.x != 1', unresolved], ["'abc' != 1", true],
+    ['1 < 2', true], ['2 > 1', true], ['2 <= 2', true], ['2 >= 3', false], ["'2' > 1", true], ['false <= null', true], ["'abc' >= 0", false],
+    ["'1' < '2'", unresolved], ['inputs.array < 1', unresolved], ["'Infinity' < 1", unresolved],
+    ["!false && 'self-hosted' || 'ubuntu-latest'", 'self-hosted'], ["false && 'x' || 'y'", 'y'], ["true || 'x'", true],
+    ['!1 < 1 == true && true || false', true], ['vars.x && false', unresolved], ['vars.x || true', unresolved],
+  ];
+  for (const [source, expected] of cases) assert.equal(expression(source, scope), expected, source);
 });
 
 test('partial strings retain known truthiness and equality constraints', () => {
@@ -314,12 +330,12 @@ test('whole unresolved axes preserve known runner combinations', async () => {
   }
 });
 
-test('equality resolves matching primitive types only', async () => {
+test('equality resolves primitive types and numeric coercion', async () => {
   const scope = { inputs: {}, matrix: {} };
   for (const [source, expected] of [
     ["'Ubuntu' == 'ubuntu'", true], ["'a' == 'b'", false],
     ['true == true', true], ['true == false', false], ['1 == 1.0', true], ['1 == 2', false], ['null == null', true],
-    ["'1' == 1", unresolved], ['false == 0', unresolved], ['null == false', unresolved],
+    ["'1' == 1", true], ['false == 0', true], ['null == false', true],
     ['vars.x == vars.y', unresolved], ["fromJSON('[]') == fromJSON('[]')", unresolved],
   ] as const) assert.equal(expression(source, scope), expected, source);
   const result = await lintText(`on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        experimental: [true]\n    runs-on: \${{ matrix.experimental == true && 'ubuntu-latest' || 'self-hosted' }}\n`);

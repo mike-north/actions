@@ -70,6 +70,45 @@ export const partialPrefix = (value: PartialString): string => value[partialKey]
 const partial = (prefix: string): PartialString => ({ [partialKey]: prefix });
 type Scope = { inputs: unknown; matrix: unknown };
 
+function truthiness(value: unknown): boolean | typeof unresolved {
+  if (value === unresolved) return unresolved;
+  if (isPartial(value)) return partialPrefix(value) ? true : unresolved;
+  return value !== null && value !== false && value !== 0 && value !== '' && !(typeof value === 'number' && Number.isNaN(value));
+}
+
+function numericValue(value: unknown): number | typeof unresolved {
+  if (isPartial(value)) {
+    const prefix = partialPrefix(value).toLowerCase();
+    return /^[a-z]/.test(prefix) && !'infinity'.startsWith(prefix) && !'nan'.startsWith(prefix) ? NaN : unresolved;
+  }
+  if (value === null) return 0;
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (typeof value === 'number') return value;
+  if (typeof value !== 'string') return unresolved;
+  if (value === '') return 0;
+  if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value);
+  if (/^[a-z]/i.test(value) && !/^(infinity|nan)$/i.test(value)) return NaN;
+  return unresolved;
+}
+
+function equal(left: unknown, right: unknown): boolean | typeof unresolved {
+  const leftString = isPartial(left) ? partialPrefix(left).toLowerCase() : typeof left === 'string' ? left.toLowerCase() : undefined;
+  const rightString = isPartial(right) ? partialPrefix(right).toLowerCase() : typeof right === 'string' ? right.toLowerCase() : undefined;
+  if (leftString !== undefined && rightString !== undefined) {
+    if (isPartial(left) || isPartial(right)) {
+      const compatible = isPartial(left) && rightString.startsWith(leftString) || isPartial(right) && leftString.startsWith(rightString);
+      return compatible ? unresolved : false;
+    }
+    return leftString === rightString;
+  }
+  if (left === unresolved || right === unresolved) return unresolved;
+  if (left === null && right === null) return true;
+  if ((typeof left === 'number' || typeof left === 'boolean') && typeof left === typeof right) return left === right;
+  const a = numericValue(left);
+  const b = numericValue(right);
+  return a === unresolved || b === unresolved ? unresolved : a === b;
+}
+
 function numericLiteral(token: string): unknown {
   if (/e/i.test(token)) {
     const value = Number(token);
@@ -161,12 +200,59 @@ export function expression(source: string, scope: Scope, charge: (amount: number
     }
     return value;
   };
-  const truthy = (v: unknown) => v !== false && v !== 0 && v !== '' && v !== null;
-  const unary = (evaluate: boolean): unknown => { let negated = false; while (take('!')) negated = true; const value = primary(evaluate); return negated ? unresolved : value; };
-  const relational = (evaluate: boolean): unknown => { let v = unary(evaluate); while (['<', '>', '<=', '>='].includes(peek() ?? '')) { pos++; unary(evaluate); v = unresolved; } return v; };
-  const equality = (evaluate: boolean): unknown => { let v = relational(evaluate); while (peek() === '==' || peek() === '!=') { const op = parts[pos++]; const rhs = relational(evaluate); const left = isPartial(v) ? partialPrefix(v).toLowerCase() : typeof v === 'string' ? v.toLowerCase() : undefined; const right = isPartial(rhs) ? partialPrefix(rhs).toLowerCase() : typeof rhs === 'string' ? rhs.toLowerCase() : undefined; v = op !== '==' ? unresolved : left !== undefined && right !== undefined && (isPartial(v) || isPartial(rhs)) ? !(isPartial(v) ? right.startsWith(left) : left.startsWith(right)) && !(isPartial(rhs) && left.startsWith(right)) ? false : unresolved : typeof v === 'string' && typeof rhs === 'string' ? left === right : v === null && rhs === null ? true : (typeof v === 'boolean' || typeof v === 'number') && typeof v === typeof rhs ? v === rhs : unresolved; } return v; };
-  const and = (evaluate: boolean): unknown => { let v = equality(evaluate); while (take('&&')) { if (isPartial(v) && !partialPrefix(v)) v = unresolved; const selected = evaluate && v !== unresolved && truthy(v); const rhs = equality(selected); if (selected) v = rhs; } return v; };
-  const or = (evaluate: boolean): unknown => { let v = and(evaluate); while (take('||')) { if (isPartial(v) && !partialPrefix(v)) v = unresolved; const selected = evaluate && v !== unresolved && !truthy(v); const rhs = and(selected); if (selected) v = rhs; } return v; };
+  const unary = (evaluate: boolean): unknown => {
+    let negations = 0;
+    while (take('!')) negations++;
+    let value = primary(evaluate);
+    while (negations--) {
+      const truth = truthiness(value);
+      value = truth === unresolved ? unresolved : !truth;
+    }
+    return value;
+  };
+  const relational = (evaluate: boolean): unknown => {
+    let value = unary(evaluate);
+    while (['<', '>', '<=', '>='].includes(peek() ?? '')) {
+      const op = parts[pos++];
+      const rhs = unary(evaluate);
+      const bothStrings = (typeof value === 'string' || isPartial(value)) && (typeof rhs === 'string' || isPartial(rhs));
+      const left = bothStrings ? unresolved : numericValue(value);
+      const right = bothStrings ? unresolved : numericValue(rhs);
+      value = left === unresolved || right === unresolved ? unresolved : op === '<' ? left < right : op === '>' ? left > right : op === '<=' ? left <= right : left >= right;
+    }
+    return value;
+  };
+  const equality = (evaluate: boolean): unknown => {
+    let value = relational(evaluate);
+    while (peek() === '==' || peek() === '!=') {
+      const op = parts[pos++];
+      const result = equal(value, relational(evaluate));
+      value = result === unresolved ? unresolved : op === '==' ? result : !result;
+    }
+    return value;
+  };
+  const and = (evaluate: boolean): unknown => {
+    let value = equality(evaluate);
+    while (take('&&')) {
+      const truth = truthiness(value);
+      const selected = evaluate && truth === true;
+      const rhs = equality(selected);
+      if (truth === unresolved) value = unresolved;
+      else if (selected) value = rhs;
+    }
+    return value;
+  };
+  const or = (evaluate: boolean): unknown => {
+    let value = and(evaluate);
+    while (take('||')) {
+      const truth = truthiness(value);
+      const selected = evaluate && truth === false;
+      const rhs = and(selected);
+      if (truth === unresolved) value = unresolved;
+      else if (selected) value = rhs;
+    }
+    return value;
+  };
   const result = or(true);
   return invalid || pos !== parts.length ? unresolved : result;
 }

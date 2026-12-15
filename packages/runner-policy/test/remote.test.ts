@@ -539,3 +539,16 @@ test('cycle identities preserve pipe characters in refs', async () => {
   const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry('acme/repo/.github/workflows/a.yml@main|backup'), requireShaPins: 'off', readRemote: async request => ({ status: 'found', commit: request.ref === 'main' ? 'b'.repeat(40) : sha, text: request.ref === 'main' ? reusable('ubuntu-latest') : entry('acme/repo/.github/workflows/a.yml@main').replace('on: push', 'on: workflow_call') }) });
   assert.deepEqual(result.violations, []);
 });
+
+test('known boolean inputs select concrete runners through operators', async () => {
+  for (const condition of ['!inputs.use-hosted', 'inputs.use-hosted != true']) {
+    for (const input of [false, true]) {
+      const caller = `${entry(`Acme/Repo/.github/workflows/a.yml@${sha}`)}    with: {use-hosted: ${input}}\n`;
+      const callee = `on:\n  workflow_call:\n    inputs:\n      use-hosted: {type: boolean}\njobs:\n  test:\n    runs-on: \${{ ${condition} && 'self-hosted' || 'ubuntu-latest' }}\n`;
+      const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => caller, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'] });
+      assert.equal(result.violations.filter(f => f.reason === 'runner').length, input ? 0 : 1, condition);
+      assert.equal(result.violations.length, input ? 0 : 1, condition);
+      assert.ok(!result.warnings.some(f => f.message.includes('allowed')), condition);
+    }
+  }
+});
