@@ -91,7 +91,8 @@ ones:
   SHA you call it by, or stop using it. A reusable workflow can use your runners only if it
   has the same owner as this repo, so copy in the jobs of any that does not. Call one in
   another repo by its full commit SHA, not a tag or branch, because its runner could otherwise
-  change without a pull request here.
+  change without a pull request here. Check that any workflow it calls in turn is pinned the
+  same way, because the check warns only about pins in this repo's own files.
 
 Then add the `gate` job to your workflow, or use the separate check. If the workflow sets
 `permissions`, make sure the `gate` job gets `contents: read`:
@@ -184,7 +185,7 @@ there.
 
 | Message | What to do |
 | --- | --- |
-| GitHub-hosted runner in a private repo | Change the job's `runs-on` to `[self-hosted, pod-host]`. |
+| GitHub-hosted runner in a private repo | Move the job to your own runner, as described [above](#if-the-repo-already-has-ci). Use `[self-hosted, pod-host]` for a Linux job. |
 | runner is unknown | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. |
 | runs-on is unresolved | The runner depends on something the check cannot read, such as a repository variable. Write the labels out, or add an exception. |
 | could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, see [below](#workflows-in-another-private-repo). |
@@ -244,9 +245,10 @@ The rule reverses for public repos: every job must use a GitHub-hosted runner, b
 outside contributors could otherwise run code on your hosts. Do these in order:
 
 1. While the repo is still private, merge a pull request that removes every
-   `pull_request_target` trigger. Do the same on every other branch you keep. If it is a workflow's only trigger, delete the workflow or
-   give it another trigger. Where Actions settings allow that event, outside pull requests
-   can start those workflows without your approval.
+   `pull_request_target` trigger. Do the same on every other branch you keep. If it is a
+   workflow's only trigger, delete the workflow or give it another trigger. Where Actions
+   settings allow that event, outside pull requests can start those workflows without your
+   approval.
 2. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
    are still going. Delete the repo's secrets for reading other private repos, and revoke
    any of those tokens that nothing else uses.
@@ -258,7 +260,8 @@ outside contributors could otherwise run code on your hosts. Do these in order:
 5. Change the repo's visibility to public.
 6. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
-7. Open a pull request that moves everything to GitHub-hosted runners:
+7. On the default branch, and on every other branch you keep that runs CI, open a pull request
+   that moves everything to GitHub-hosted runners. Merge it once the required check passes:
    - Change every `runs-on` to a GitHub-hosted label such as `ubuntu-latest`.
    - For each reusable workflow you call, change its runner input, or move to a SHA whose jobs
      use GitHub-hosted runners.
@@ -275,6 +278,5 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    ```
 
 The workflow changes come last because the gate fails GitHub-hosted jobs for as long as the
-repo is private. Until that pull request is merged, runs from the default branch fail or wait
-for a runner that is no longer there. The check follows the new visibility from the next event
+repo is private. Until those pull requests are merged, runs from those branches fail or wait for a runner that is no longer there. The check follows the new visibility from the next event
 onwards.
