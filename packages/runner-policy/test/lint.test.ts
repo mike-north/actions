@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lint, lintDirectory } from '../src/index.js';
-import { expression, unresolved } from '../src/expressions.js';
+import { expression, resolve, unresolved } from '../src/expressions.js';
 import { matrices } from '../src/matrix.js';
 
 const fixture = (name: string) => fileURLToPath(new URL(`../../test/fixtures/${name}/`, import.meta.url));
@@ -303,6 +303,56 @@ test('JSON key collisions and unsafe numbers cannot select an allowed runner', a
   for (const json of ['{"Runner":"ubuntu-latest","runner":"self-hosted"}', '{"nested":{"X":1,"x":2},"runner":"ubuntu-latest"}', '{"runner":"ubuntu-latest","runner":"self-hosted"}', '{"n":9007199254740993,"runner":"ubuntu-latest"}', '{"n":1.0000000000000001,"runner":"ubuntu-latest"}']) {
     const result = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ fromJSON('${json}').runner }}\n`);
     assert.equal(result.violations[0]?.class, 'unknown', json);
+  }
+});
+
+test('dispatch choices normalize scalar values before selecting runners', async () => {
+  const workflow = `on:
+  workflow_dispatch:
+    inputs:
+      profile: {type: choice, options: [0, 1]}
+jobs:
+  test:
+    runs-on: \${{ fromJSON('{"0":"self-hosted","1":"ubuntu-latest","default":"ubuntu-latest"}')[inputs.profile || 'default'] }}
+`;
+  for (const [visibility, runner] of [['public', 'self-hosted'], ['private', 'ubuntu-latest']] as const) {
+    const result = await lint({ visibility, entryFiles: [main], readFile: async () => workflow });
+    assert.deepEqual(result.violations.map(v => [v.line, v.runsOn]), [[7, runner]]);
+  }
+  const invalid = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      profile: {type: choice, options: [null]}\njobs:\n  test:\n    runs-on: \${{ inputs.profile || 'ubuntu-latest' }}\n`);
+  assert.equal(invalid.violations[0]?.class, 'unknown');
+});
+
+test('string input defaults and provided values are normalized', async () => {
+  const callee = '.github/workflows/reuse.yml';
+  for (const value of ['0', 'false']) {
+    const dispatch = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      flag: {type: string, default: ${value}}\njobs:\n  test:\n    runs-on: \${{ inputs.flag && 'self-hosted' || 'ubuntu-latest' }}\n`);
+    assert.equal(dispatch.violations[0]?.runsOn, 'self-hosted');
+    for (const provided of [false, true]) {
+      const files: Record<string, string> = {
+        [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n${provided ? `    with: {FLAG: ${value}}\n` : ''}`,
+        [callee]: `on:\n  workflow_call:\n    inputs:\n      flag: {type: string, default: ${value}}\njobs:\n  test:\n    runs-on: \${{ inputs.flag && 'self-hosted' || 'ubuntu-latest' }}\n`,
+      };
+      const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+      assert.equal(result.violations[0]?.runsOn, 'self-hosted');
+    }
+  }
+});
+
+test('integer interpolation and round-trip JSON decimals resolve conservatively', async () => {
+  const result = await lintText(`on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        version: [22, 24]\n    runs-on: ubuntu-\${{ matrix.version }}.04\n`);
+  assert.deepEqual(result.jobs.map(v => v.runsOn), ['ubuntu-22.04', 'ubuntu-24.04']);
+  assert.equal(result.violations.length, 0);
+  const scope = { inputs: {}, matrix: { version: 22 } };
+  assert.equal(resolve('\${{ matrix.version }}', scope), 22);
+  assert.equal(resolve('v\${{ 0.5 }}', scope), unresolved);
+  assert.equal(resolve('v\${{ matrix.version }}', scope), 'v22');
+  for (const number of ['0.5', '0.1', '5e-1', '1.00']) {
+    const json = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ fromJSON('{"runner":"ubuntu-latest","timeout":${number}}').runner }}\n`);
+    assert.equal(json.violations.length, 0, number);
+  }
+  for (const number of ['1.0000000000000001', '1e-400', '1e400']) {
+    assert.equal(expression(`fromJSON('${number}')`, scope), unresolved, number);
   }
 });
 

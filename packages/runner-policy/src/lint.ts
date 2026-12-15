@@ -13,6 +13,7 @@ export interface LintOptions {
 export interface Finding { file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
 export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: Finding[] }
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const stringInput = (value: unknown): unknown => typeof value === 'string' ? value : typeof value === 'boolean' || typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0) ? String(value) : unresolved;
 type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean };
 
@@ -103,7 +104,8 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     return Object.fromEntries(Object.entries(definitions).map(([key, raw]) => {
       const def = record(raw) ? raw : {};
       const value = Object.hasOwn(def, 'default') ? def.default : def.type === 'boolean' ? false : def.type === 'number' ? 0 : '';
-      return [key, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge)];
+      const resolved = resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge);
+      return [key, def.type === 'string' || def.type === 'choice' ? stringInput(resolved) : resolved];
     }));
   }
   function contexts(on: unknown, events: string[], file: string): (Record<string, unknown> | typeof unresolved)[] {
@@ -114,7 +116,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       let variants: Record<string, unknown>[] = [{}];
       for (const [key, raw] of Object.entries(defs)) {
         const def = record(raw) ? raw : {};
-        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge)) : [defaults({ [key]: def })[key]];
+        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => stringInput(resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge))) : [defaults({ [key]: def })[key]];
         if (variants.length * values.length > 256) {
           problem(file, 1, [], 'Workflow dispatch expansion limit exceeded');
           all.push(unresolved);
@@ -191,7 +193,13 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         if ([...Object.keys(provided), ...Object.keys(record(call.inputs) ? call.inputs : {})].some(key => !asciiKey(key))) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
         const supplied = new Set(Object.keys(provided).map(key => key.toLowerCase()));
         const definitions = record(call.inputs) ? Object.fromEntries(Object.entries(call.inputs).filter(([key]) => !supplied.has(key.toLowerCase()))) : {};
-        await visit(path, callee, { ...defaults(definitions), ...provided }, [...jobChain, uses], [...stack, path]);
+        const declared = record(call.inputs) ? call.inputs : {};
+        const normalized = Object.fromEntries(Object.entries(provided).map(([key, value]) => {
+          const name = Object.keys(declared).find(k => k.toLowerCase() === key.toLowerCase());
+          const def = name === undefined ? undefined : declared[name];
+          return [key, record(def) && def.type === 'string' ? stringInput(value) : value];
+        }));
+        await visit(path, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses], [...stack, path]);
       }
       } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }
     }

@@ -2,6 +2,19 @@ const maxStringLength = 65536;
 const maxDepth = 100;
 export const asciiKey = (key: string): boolean => /^[\x00-\x7f]*$/.test(key);
 
+function jsonNumber(token: string): boolean {
+  const value = Number(token);
+  if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return false;
+  const canonical = (text: string): string => {
+    const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(text)!;
+    const digits = (match[2]! + (match[3] ?? '')).replace(/^0+/, '').replace(/0+$/, '');
+    if (!digits) return '0';
+    const trailing = (match[2]! + (match[3] ?? '')).match(/0*$/)![0].length;
+    return `${match[1]}${digits}e${Number(match[4] ?? 0) - (match[3]?.length ?? 0) + trailing}`;
+  };
+  return canonical(token) === canonical(String(value));
+}
+
 function distinctJsonKeys(text: string): boolean {
   const objects: (Set<string> | null)[] = [];
   const number = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
@@ -23,7 +36,7 @@ function distinctJsonKeys(text: string): boolean {
     } else if (char === '-' || char !== undefined && /[0-9]/.test(char)) {
       number.lastIndex = i;
       const token = number.exec(text)?.[0];
-      if (!token || !/^-?(?:0|[1-9]\d*)$/.test(token) || !Number.isSafeInteger(Number(token))) return false;
+      if (!token || !jsonNumber(token)) return false;
       i += token.length - 1;
     } else if (char === '{' || char === '[') {
       if (objects.length >= maxDepth) return false;
@@ -35,7 +48,7 @@ function distinctJsonKeys(text: string): boolean {
 }
 
 function safeJson(value: unknown): boolean {
-  if (typeof value === 'number') return Number.isSafeInteger(value);
+  if (typeof value === 'number') return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
   if (Array.isArray(value)) return value.every(safeJson);
   if (value !== null && typeof value === 'object') {
     const entries = Object.entries(value);
@@ -181,7 +194,7 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
     let previous = 0;
     for (const match of matches) {
       const part = expression(match.body, scope, charge);
-      if (part === unresolved || typeof part === 'object' && part !== null || typeof part === 'number') return preserve ? value : unresolved;
+      if (part === unresolved || typeof part === 'object' && part !== null || typeof part === 'number' && (!Number.isSafeInteger(part) || Math.abs(part) >= 1e15 || Object.is(part, -0))) return preserve ? value : unresolved;
       const literalLength = match.start - previous;
       const expanded = part === null ? '' : String(part);
       if (result.length + literalLength + expanded.length > maxStringLength) return unresolved;
