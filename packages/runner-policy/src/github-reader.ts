@@ -88,7 +88,7 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): GitHubRea
         if (response.status === 429 || response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))) return { status: 'unavailable' };
         if (tagLookup && [404, 422].includes(response.status)) return { status: 'try-heads' };
         // Only a definite refusal means the file cannot be read; any other error may be temporary.
-        const refused = strict ? response.status === 404 : [401, 403, 404, 410, 422, 451].includes(response.status);
+        const refused = strict ? response.status === 404 : [400, 401, 403, 404, 410, 422, 451].includes(response.status);
         if (!response.ok && !refused || strict && response.ok) return { status: 'unavailable' };
         if (!response.ok || !response.body) return { status: 'not-found' };
         return { status: 'too-large' };

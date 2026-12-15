@@ -413,7 +413,7 @@ test('a secondary rate limit body remains a failure with an unresolved allowance
 });
 
 test('an unavailable remote remains a failure even with an unresolved allowance', async () => {
-  for (const [status, violations] of [[400, 1], [408, 1], [409, 1], [429, 1], [500, 1], [503, 1], [401, 0], [403, 0], [404, 0]] as const) {
+  for (const [status, violations] of [[408, 1], [409, 1], [429, 1], [500, 1], [503, 1], [400, 0], [401, 0], [403, 0], [404, 0]] as const) {
     const f = fixture({
       config: 'allow-unresolved: ["test.yml:build"]',
       workflow: 'on: push\njobs:\n  build:\n    uses: external/repo/.github/workflows/remote.yml@' + base,
