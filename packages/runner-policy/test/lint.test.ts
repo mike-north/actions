@@ -339,6 +339,84 @@ test('string input defaults and provided values are normalized', async () => {
   }
 });
 
+test('input values must match their declared runtime type on every path', async () => {
+  const callee = '.github/workflows/reuse.yml';
+  const values = [
+    ['text', 'string'], ["'0'", 'string'], ['0', 'number'], ['false', 'boolean'],
+    ['null', 'invalid'], ['', 'invalid'], ['{x: 1}', 'invalid'], ['[1]', 'invalid'],
+    ['"${{ 0 }}"', 'number'], ['"${{ false }}"', 'boolean'],
+  ] as const;
+  for (const kind of ['dispatch default', 'choice option', 'call default', 'with'] as const) {
+    for (const type of ['string', 'number', 'boolean', 'choice', 'environment', 'missing', 'other'] as const) {
+      for (const [value, valueType] of values) {
+        if (kind === 'choice option' && type !== 'choice') continue;
+        const dispatch = kind === 'dispatch default' || kind === 'choice option';
+        const declared = type === 'missing' ? '' : `type: ${type}, `;
+        const field = kind === 'choice option' ? `options: [${value || 'null'}]` : `default: ${value}`;
+        const definition = `{${declared}${kind === 'with' ? 'required: false' : field}}`;
+        const expression = "${{ inputs.flag && 'ubuntu-latest' || 'self-hosted' }}";
+        const files: Record<string, string> = dispatch ? {
+          [main]: `on:\n  workflow_dispatch:\n    inputs:\n      flag: ${definition}\njobs:\n  test:\n    runs-on: ${expression}\n`,
+        } : {
+          [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n${kind === 'with' ? `    with: {flag: ${value}}\n` : ''}`,
+          [callee]: `on:\n  workflow_call:\n    inputs:\n      flag: ${definition}\njobs:\n  test:\n    runs-on: ${expression}\n`,
+        };
+        const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+        const actualType = dispatch && type === 'missing' ? 'string' : type;
+        const validType = ['string', 'number', 'boolean', ...(dispatch ? ['choice', 'environment'] : [])].includes(actualType);
+        const valid = validType && (actualType === valueType || ['string', 'choice', 'environment'].includes(actualType) && ['string', 'number', 'boolean'].includes(valueType));
+        assert.equal(result.jobs.some(job => job.class === 'unknown'), !valid, `${kind} / ${type} / ${value}`);
+        if (valid) {
+          const truthy = valueType === 'string' || ['string', 'choice', 'environment'].includes(actualType);
+          assert.ok(result.jobs.some(job => job.runsOn === (truthy ? 'ubuntu-latest' : 'self-hosted')), `${kind} / ${type} / ${value}`);
+        }
+      }
+    }
+  }
+});
+
+test('absent defaults keep their declared type defaults', async () => {
+  const callee = '.github/workflows/reuse.yml';
+  for (const type of ['string', 'number', 'boolean'] as const) {
+    const files: Record<string, string> = {
+      [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n`,
+      [callee]: `on:\n  workflow_call:\n    inputs:\n      flag: {type: ${type}}\njobs:\n  test:\n    runs-on: \${{ inputs.flag && 'ubuntu-latest' || 'self-hosted' }}\n`,
+    };
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+    assert.equal(result.violations[0]?.runsOn, 'self-hosted', type);
+  }
+});
+
+test('quoted numeric dispatch default fails closed at the runner field', async () => {
+  const workflow = `on:
+  workflow_dispatch:
+    inputs:
+      retries:
+        type: number
+        default: '0'
+jobs:
+  test:
+    runs-on: \${{ inputs.retries && 'ubuntu-latest' || 'self-hosted' }}
+    steps:
+      - run: echo testing
+`;
+  for (const visibility of ['public', 'private'] as const) {
+    const result = await lint({ visibility, entryFiles: [main], readFile: async () => workflow });
+    assert.deepEqual(locations(result.violations), [{ file: main, line: 9, chain: ['job "test"'] }]);
+    assert.equal(result.violations[0]?.class, 'unknown');
+  }
+});
+
+test('undeclared reusable inputs cannot select a runner', async () => {
+  const callee = '.github/workflows/reuse.yml';
+  const files: Record<string, string> = {
+    [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n    with: {runner: ubuntu-latest}\n`,
+    [callee]: `on: workflow_call\njobs:\n  test:\n    runs-on: \${{ inputs.runner }}\n`,
+  };
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+  assert.equal(result.violations[0]?.class, 'unknown');
+});
+
 test('integer interpolation and round-trip JSON decimals resolve conservatively', async () => {
   const result = await lintText(`on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        version: [22, 24]\n    runs-on: ubuntu-\${{ matrix.version }}.04\n`);
   assert.deepEqual(result.jobs.map(v => v.runsOn), ['ubuntu-22.04', 'ubuntu-24.04']);

@@ -13,7 +13,13 @@ export interface LintOptions {
 export interface Finding { file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
 export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: Finding[] }
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-const stringInput = (value: unknown): unknown => typeof value === 'string' ? value : typeof value === 'boolean' || typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0) ? String(value) : unresolved;
+function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
+  if (!dispatch && type !== 'string' && type !== 'number' && type !== 'boolean') return unresolved;
+  if (type === 'string' || type === 'choice' || type === 'environment') {
+    return typeof value === 'string' ? value : typeof value === 'boolean' || typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0) ? String(value) : unresolved;
+  }
+  return (type === 'number' && typeof value === 'number' || type === 'boolean' && typeof value === 'boolean') ? value : unresolved;
+}
 type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean };
 
@@ -99,13 +105,14 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (record(on) && Object.keys(on).length) return Object.keys(on);
     return undefined;
   }
-  function defaults(definitions: unknown): Record<string, unknown> {
+  function defaults(definitions: unknown, dispatch = false): Record<string, unknown> {
     if (!record(definitions)) return {};
     return Object.fromEntries(Object.entries(definitions).map(([key, raw]) => {
       const def = record(raw) ? raw : {};
-      const value = Object.hasOwn(def, 'default') ? def.default : def.type === 'boolean' ? false : def.type === 'number' ? 0 : '';
+      const type = dispatch && def.type === undefined ? 'string' : def.type;
+      const value = Object.hasOwn(def, 'default') ? def.default : type === 'boolean' ? false : type === 'number' ? 0 : '';
       const resolved = resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge);
-      return [key, def.type === 'string' || def.type === 'choice' ? stringInput(resolved) : resolved];
+      return [key, inputValue(type, resolved, dispatch)];
     }));
   }
   function contexts(on: unknown, events: string[], file: string): (Record<string, unknown> | typeof unresolved)[] {
@@ -116,7 +123,9 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       let variants: Record<string, unknown>[] = [{}];
       for (const [key, raw] of Object.entries(defs)) {
         const def = record(raw) ? raw : {};
-        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => stringInput(resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge))) : [defaults({ [key]: def })[key]];
+        const fallback = defaults({ [key]: def }, true)[key];
+        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => inputValue(def.type, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge), true)) : [fallback];
+        if (Object.hasOwn(def, 'default') && !values.includes(fallback)) values.push(fallback);
         if (variants.length * values.length > 256) {
           problem(file, 1, [], 'Workflow dispatch expansion limit exceeded');
           all.push(unresolved);
@@ -197,7 +206,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const normalized = Object.fromEntries(Object.entries(provided).map(([key, value]) => {
           const name = Object.keys(declared).find(k => k.toLowerCase() === key.toLowerCase());
           const def = name === undefined ? undefined : declared[name];
-          return [key, record(def) && def.type === 'string' ? stringInput(value) : value];
+          return [key, inputValue(record(def) ? def.type : undefined, value)];
         }));
         await visit(path, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses], [...stack, path]);
       }
