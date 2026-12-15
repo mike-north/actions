@@ -13,12 +13,12 @@ export interface LintOptions {
   entryFiles: readonly string[];
   classifyOptions?: ClassifyOptions;
   readRemote?: RemoteReader;
-  unavailable?: 'warn';
+  unavailable?: 'warn' | 'error';
   /** Trusted exceptions; callers are responsible for loading these from base-commit configuration. */
   allowUnresolved?: readonly string[];
   requireShaPins?: 'off' | 'warn' | 'error';
 }
-export type FindingReason = 'runner' | 'unresolved-runner' | 'remote-unavailable' | 'remote-unreadable' | 'remote-limit' | 'unresolved-inputs' | 'invalid' | 'sha-pin' | 'stale-exception';
+export type FindingReason = 'runner' | 'unresolved-runner' | 'remote-unavailable' | 'remote-unreadable' | 'remote-rejected' | 'remote-limit' | 'unresolved-inputs' | 'invalid' | 'sha-pin' | 'stale-exception';
 export interface Finding { source: { file: string; line: number }; reason: FindingReason; file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
 export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: Finding[] }
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) && !possibleValues(v);
@@ -86,7 +86,7 @@ function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   return (type === 'number' && typeof value === 'number' || type === 'boolean' && typeof value === 'boolean') ? value : unresolved;
 }
 type Workflow = { commit?: string; data: Record<string, unknown>; lines: Map<string, number>; pins: { line: number; uses: string }[] };
-type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean; unavailable?: boolean; limit?: boolean };
+type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean; unavailable?: boolean; rejected?: boolean; limit?: boolean };
 
 export async function lint(options: LintOptions): Promise<LintResult> {
   const readRemote = options.readRemote?.forRun?.() ?? options.readRemote;
@@ -110,6 +110,10 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (!seen.has(key)) { seen.add(key); target.push(finding); }
   }
   function report(finding: Finding) {
+    if (finding.reason === 'remote-unavailable' && options.unavailable === 'error') {
+      add(result.violations, finding);
+      return;
+    }
     const allowed = ['unresolved-runner', 'remote-unavailable', 'remote-unreadable', 'unresolved-inputs'].includes(finding.reason)
       ? exceptions.filter(e => checkedJobs.some(j => j.file === e.file && j.job === e.job)) : [];
     if (allowed.length) {
@@ -133,8 +137,8 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         try { response = readRemote ? await readRemote(remote) : { status: 'unavailable' }; }
         catch { response = { status: 'unavailable' }; }
         if (response.status === 'too-large') return { error: 'Workflow exceeds size limit', line: 1, read: false, limit: true };
-        if (response.status !== 'found') return { error: 'Workflow could not be read', line: 1, read: true, unavailable: response.status === 'unavailable' };
-        if (!isCommit(response.commit ?? '') || isCommit(remote.ref) && response.commit.toLowerCase() !== remote.ref.toLowerCase()) return { error: 'Workflow commit is unreadable', line: 1, read: true };
+        if (response.status !== 'found') return { error: 'Workflow could not be read', line: 1, read: true, unavailable: response.status === 'unavailable', rejected: response.status === 'rejected' };
+        if (!isCommit(response.commit ?? '') || isCommit(remote.ref) && response.commit.toLowerCase() !== remote.ref.toLowerCase()) return { error: 'Workflow commit is unreadable', line: 1, read: true, rejected: true };
         commit = response.commit.toLowerCase();
         text = response.text;
       } else {
@@ -341,7 +345,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const loaded = await load(displayFile, target);
         if ('error' in loaded) {
           if (loaded.read) {
-            if (target) problem(file, at, jobChain, `Reusable workflow ${uses} could not be read${loaded.unavailable ? ' (temporarily unavailable)' : '; a token with contents read is needed if it is in a private repo'}`, undefined, 'unknown', loaded.unavailable ? 'remote-unavailable' : 'remote-unreadable');
+            if (target) problem(file, at, jobChain, loaded.rejected ? `Reusable workflow ${uses} could not be read: unexpected redirect or commit in the answer` : `Reusable workflow ${uses} could not be read${loaded.unavailable ? ' (temporarily unavailable)' : '; a token with contents read is needed if it is in a private repo'}`, undefined, 'unknown', loaded.rejected ? 'remote-rejected' : loaded.unavailable ? 'remote-unavailable' : 'remote-unreadable');
             else problem(file, at, jobChain, `Reusable workflow ${uses} could not be read`);
           } else {
             const saved = activeSource;

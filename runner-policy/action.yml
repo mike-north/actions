@@ -1,0 +1,22 @@
+name: Runner policy
+description: Enforce runner policy for repository workflows
+inputs:
+  mode:
+    description: Repository visibility (auto, private, or public)
+    default: auto
+  require-sha-pins:
+    description: Tighten SHA pin enforcement (off, warn, or error)
+    default: ''
+  token:
+    description: Token with contents read permission
+    default: ${{ github.token }}
+outputs:
+  visibility:
+    description: Repository visibility
+  violations:
+    description: Number of lint violations
+  report:
+    description: Compact JSON report
+runs:
+  using: node24
+  main: dist/index.js

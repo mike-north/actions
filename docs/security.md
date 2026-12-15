@@ -15,6 +15,6 @@
 1. Settings > Actions > General > Fork pull request workflows from outside
    collaborators: **Require approval for all external contributors**.
 2. Settings > Actions > Runners: no runners registered.
-3. Branch protection (or a ruleset) on `main` requiring the `build` and `actionlint` checks.
+3. Branch protection (or a ruleset) on `main` requiring the `build`, `actionlint`, `runner-policy`, and `gate / gate` checks.
 4. Billing: an Actions budget that stops usage at its limit. It is the only control
    a workflow file cannot bypass.
