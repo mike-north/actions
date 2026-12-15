@@ -8,11 +8,11 @@ The check reads the workflow files and blocks merges into the branches you requi
 does not stop other workflows from starting, and someone who can edit a workflow can also
 remove the check, so review changes under `.github/` before you merge them.
 
-It also has a gap. When a manual run takes typed input, as text or a number, the check looks
-only at the default value. If that input affects the runner, the check can pass while someone
-types a value that picks a GitHub-hosted one. Write the labels out instead. If people must
-choose, use a `choice` input in a workflow that only runs manually, with
-`runs-on: [self-hosted, "${{ inputs.runner }}"]`.
+It also has a gap. For inputs to a manual run, the check tries every value only when the type
+is `choice` or `boolean`. For any other type it looks only at the default, so it can pass while
+someone enters a value that picks a GitHub-hosted runner. Write the labels out, and do not let
+other inputs affect the runner. If people must choose, use a `choice` input in a workflow that
+only runs manually, with `runs-on: [self-hosted, "${{ inputs.runner }}"]`.
 
 ## 1. Set a spending limit
 
@@ -77,8 +77,9 @@ jobs:
 
 The gate reads every workflow in the repo at the commit being tested, so it covers workflows
 other than this one. A reusable workflow is checked when a workflow that can run on its own
-calls it. If this repo publishes one that only other repos call, this check does not look at
-its runners, so add a small workflow here that calls it. Keep `timeout-minutes`
+calls it. Each call is checked with the inputs it passes. If this repo publishes a
+workflow for other repos, write its runner labels out rather than taking them as an input, and
+call it from a small workflow here so that this check covers it. Keep `timeout-minutes`
 under 60, because the runner host stops any job at about an hour.
 
 ### If the repo already has CI
@@ -148,7 +149,8 @@ Do not give the check's job `needs`, `if:` or `continue-on-error`, and do not re
 for another job. The first two can skip the job, which GitHub counts as passing, and the third
 hides a failure.
 
-If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
+If the repo uses a merge queue, which GitHub offers only to organizations, add `merge_group:`
+to the workflow's triggers.
 
 ## 4. Make the check required
 
@@ -265,14 +267,15 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    workflow's only trigger, delete the workflow or give it another trigger. Where Actions
    settings allow that event, outside pull requests can start those workflows without your
    approval. If a ruleset requires a check from one of them, update the ruleset first.
-2. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
-   are still going. Delete the repo's secrets for reading other private repos, and revoke
-   any of those tokens that nothing else uses.
-3. Remove the repo from the runner GitHub App. In Settings > Actions > Runners, check that
-   no self-hosted runner is available to the repo.
-4. Going public also publishes the logs and artifacts of past workflow runs, and lets
-   workflows from outside pull requests read Actions caches. Delete any run, artifact or cache
-   that holds something private.
+2. Going public also publishes the logs and artifacts of past workflow runs, and lets
+   workflows from outside pull requests read Actions caches. In the Actions tab, delete any
+   run, artifact or cache that holds something private, and cancel any run still going.
+3. In Settings > Actions > General, disable Actions for the repo. Then run
+   `gh run list --limit 20` and check that every run says `completed`. If one does not, cancel
+   it with `gh run cancel <id>` and review its log and artifacts too.
+4. Delete the repo's secrets for reading other private repos, and revoke any of those tokens
+   that nothing else uses. Remove the repo from the runner GitHub App. In Settings > Actions >
+   Runners, check that no self-hosted runner is available to the repo.
 5. Change the repo's visibility to public.
 6. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
@@ -284,6 +287,7 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    - Replace any action or reusable workflow that lives in a private repo, including ones used
      inside the reusable workflows you keep. A public repo cannot use them.
    - If you gave the check a `token`, remove it.
+   - Keep the names of required checks. If one has to change, update the ruleset to match.
    - If you use the gate workflow, pass it the same label:
 
    ```yaml
