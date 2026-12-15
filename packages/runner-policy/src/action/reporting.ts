@@ -13,6 +13,7 @@ export interface Sinks {
 }
 
 const reportLimit = 500_000;
+const errorLimit = 10_000;
 const annotationLimit = 100;
 const summaryLimit = 100_000;
 const summaryRows = 200;
@@ -54,6 +55,15 @@ function reportJson(visibility: Visibility, runtime: Runtime, result: LintResult
   const warnings = collect(result.warnings);
   const truncated = violations.length < result.violations.length || warnings.length < result.warnings.length;
   return envelope(violations.join(','), warnings.join(','), truncated);
+}
+
+/** Reports a run that stopped before the lint finished. */
+export function errorReport(visibility: Visibility, runtime: Runtime, message: string, token: string): string {
+  const redacted = redactToken(message, token);
+  const error = redacted.slice(0, errorLimit);
+  return JSON.stringify({
+    ...visibility, runtime, violations: [], warnings: [], truncated: error.length < redacted.length, error,
+  }, (_, value: unknown) => typeof value === 'string' ? redactToken(value, token) : value);
 }
 
 function makeSummary(runtime: Runtime, violations: Finding[], omitted: number, token: string): string {

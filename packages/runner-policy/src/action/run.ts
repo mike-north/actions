@@ -4,7 +4,7 @@ import { resolveVisibility, VisibilityContradiction } from '../visibility.js';
 import { loadConfig } from './config.js';
 import { createRepositoryAccess } from './github.js';
 import { readInputs, type Env } from './inputs.js';
-import { escapeCommand, publish, redactToken, type Sinks } from './reporting.js';
+import { errorReport, escapeCommand, publish, redactToken, type Sinks } from './reporting.js';
 
 export interface Dependencies extends Sinks {
   env: Env;
@@ -51,8 +51,7 @@ export async function run(deps: Dependencies): Promise<number> {
     if (error instanceof VisibilityContradiction) deps.output('visibility', error.visibility);
     const message = error instanceof Error ? error.message : 'Unknown error';
     if (visibility && runtime) {
-      deps.output('report', JSON.stringify({ ...visibility, runtime, violations: [], warnings: [], truncated: false, error: message }, (_, value: unknown) =>
-        typeof value === 'string' ? redactToken(value, token) : value));
+      deps.output('report', errorReport(visibility, runtime, message, token));
     }
     log(`::error::${escapeCommand(redactToken(message, token))}`);
     return 1;

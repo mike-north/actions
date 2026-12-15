@@ -7373,6 +7373,7 @@ function formatAnnotations(result) {
 
 // packages/runner-policy/src/action/reporting.ts
 var reportLimit = 5e5;
+var errorLimit = 1e4;
 var annotationLimit = 100;
 var summaryLimit = 1e5;
 var summaryRows = 200;
@@ -7404,6 +7405,18 @@ function reportJson(visibility, runtime, result, token) {
   const warnings = collect(result.warnings);
   const truncated = violations.length < result.violations.length || warnings.length < result.warnings.length;
   return envelope(violations.join(","), warnings.join(","), truncated);
+}
+function errorReport(visibility, runtime, message, token) {
+  const redacted = redactToken(message, token);
+  const error = redacted.slice(0, errorLimit);
+  return JSON.stringify({
+    ...visibility,
+    runtime,
+    violations: [],
+    warnings: [],
+    truncated: error.length < redacted.length,
+    error
+  }, (_, value) => typeof value === "string" ? redactToken(value, token) : value);
 }
 function makeSummary(runtime, violations, omitted, token) {
   const cell = (value) => escapeTable(redactToken(value, token));
@@ -9026,6 +9039,15 @@ function createRepositoryAccess(inputs, token, fetcher) {
   const query = (ref) => `?ref=${encodeURIComponent(ref)}`;
   const request = (path, ref) => reader.request(repoPath + path, ref ? query(ref) : "");
   const requestCommit = (ref) => reader.request(`${repoPath}/commits/${ref}`, "", "application/vnd.github.sha");
+  async function resolveCommit(ref, label, expected) {
+    const response = await requestCommit(ref);
+    if (response.status !== "found") throw new Error(`The ${label} could not be read; the token needs contents: read`);
+    const commit = response.text.trim().toLowerCase();
+    if (!isCommit(commit) || expected && commit !== expected.toLowerCase()) {
+      throw new Error(`Invalid ${label} response`);
+    }
+    return commit;
+  }
   async function readMetadata() {
     const response = await request("");
     if (response.status !== "found") throw new Error("Repository metadata could not be read");
@@ -9036,15 +9058,7 @@ function createRepositoryAccess(inputs, token, fetcher) {
   let metadata;
   return {
     getMetadata: () => metadata ??= readMetadata(),
-    async resolvePolicyCommit(ref, expected) {
-      const response = await requestCommit(ref);
-      if (response.status !== "found") throw new Error("Trusted runner-policy commit could not be read");
-      const commit = response.text.trim().toLowerCase();
-      if (!isCommit(commit) || expected && commit !== expected.toLowerCase()) {
-        throw new Error("Invalid trusted runner-policy commit response");
-      }
-      return commit;
-    },
+    resolvePolicyCommit: (ref, expected) => resolveCommit(ref, "trusted runner-policy commit", expected),
     async readConfig(ref) {
       const response = await request(configPath, ref);
       if (response.status === "not-found") return void 0;
@@ -9061,8 +9075,7 @@ function createRepositoryAccess(inputs, token, fetcher) {
     async listWorkflows() {
       const response = await request("/contents/.github/workflows", sha);
       if (response.status === "not-found") {
-        const commit = await requestCommit(sha);
-        if (commit.status !== "found") throw new Error("Commit is unreadable; the token needs contents: read");
+        await resolveCommit(sha, "commit under test", sha);
         return [];
       }
       if (response.status !== "found") throw new Error("Workflow directory could not be read; the token needs contents: read");
@@ -9127,7 +9140,7 @@ async function run(deps) {
     if (error instanceof VisibilityContradiction) deps.output("visibility", error.visibility);
     const message = error instanceof Error ? error.message : "Unknown error";
     if (visibility && runtime) {
-      deps.output("report", JSON.stringify({ ...visibility, runtime, violations: [], warnings: [], truncated: false, error: message }, (_, value) => typeof value === "string" ? redactToken(value, token) : value));
+      deps.output("report", errorReport(visibility, runtime, message, token));
     }
     log(`::error::${escapeCommand(redactToken(message, token))}`);
     return 1;

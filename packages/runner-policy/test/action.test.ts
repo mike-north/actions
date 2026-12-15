@@ -530,3 +530,18 @@ test('early failures publish a redacted report without a violation count', async
   assert.equal(await success.execute(), 0);
   assert.equal('error' in success.report, false);
 });
+
+test('a missing workflow directory needs proof that the tested commit is readable', async () => {
+  for (const [answer, expected] of [[sha, 0], ['c'.repeat(40), 1], ['<html>', 1], ['', 1]] as const) {
+    const f = fixture({ respond: url => url.pathname.endsWith('/contents/.github/workflows') ? missing()
+      : url.pathname.endsWith(`/commits/${sha}`) ? new Response(answer) : undefined });
+    assert.equal(await f.execute(), expected, answer);
+  }
+});
+
+test('an early failure report stays small and says when it was shortened', async () => {
+  const f = fixture({ config: `? ${'k'.repeat(550_000)}\n: 1` });
+  assert.equal(await f.execute(), 1);
+  assert.ok(f.report.error.length <= 10_000);
+  assert.equal(f.report.truncated, true);
+});

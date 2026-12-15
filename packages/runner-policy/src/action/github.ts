@@ -15,6 +15,16 @@ export function createRepositoryAccess(inputs: Inputs, token: string, fetcher: t
   // The SHA media type keeps the response small however large the commit is.
   const requestCommit = (ref: string) => reader.request(`${repoPath}/commits/${ref}`, '', 'application/vnd.github.sha');
 
+  async function resolveCommit(ref: string, label: string, expected?: string) {
+    const response = await requestCommit(ref);
+    if (response.status !== 'found') throw new Error(`The ${label} could not be read; the token needs contents: read`);
+    const commit = response.text.trim().toLowerCase();
+    if (!isCommit(commit) || (expected && commit !== expected.toLowerCase())) {
+      throw new Error(`Invalid ${label} response`);
+    }
+    return commit;
+  }
+
   async function readMetadata() {
     const response = await request('');
     if (response.status !== 'found') throw new Error('Repository metadata could not be read');
@@ -26,15 +36,7 @@ export function createRepositoryAccess(inputs: Inputs, token: string, fetcher: t
   let metadata: ReturnType<typeof readMetadata> | undefined;
   return {
     getMetadata: () => metadata ??= readMetadata(),
-    async resolvePolicyCommit(ref: string, expected?: string) {
-      const response = await requestCommit(ref);
-      if (response.status !== 'found') throw new Error('Trusted runner-policy commit could not be read');
-      const commit = response.text.trim().toLowerCase();
-      if (!isCommit(commit) || (expected && commit !== expected.toLowerCase())) {
-        throw new Error('Invalid trusted runner-policy commit response');
-      }
-      return commit;
-    },
+    resolvePolicyCommit: (ref: string, expected?: string) => resolveCommit(ref, 'trusted runner-policy commit', expected),
     async readConfig(ref: string) {
       const response = await request(configPath, ref);
       if (response.status === 'not-found') return undefined;
@@ -51,8 +53,8 @@ export function createRepositoryAccess(inputs: Inputs, token: string, fetcher: t
     async listWorkflows() {
       const response = await request('/contents/.github/workflows', sha);
       if (response.status === 'not-found') {
-        const commit = await requestCommit(sha);
-        if (commit.status !== 'found') throw new Error('Commit is unreadable; the token needs contents: read');
+        // Only a readable commit proves that the directory is absent rather than out of reach.
+        await resolveCommit(sha, 'commit under test', sha);
         return [];
       }
       if (response.status !== 'found') throw new Error('Workflow directory could not be read; the token needs contents: read');
