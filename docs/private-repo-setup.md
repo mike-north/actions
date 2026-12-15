@@ -1,7 +1,8 @@
 # Set up a private repo
 
 This guide makes a private repo run its CI on self-hosted runners, and adds a check that
-fails when a workflow could use a GitHub-hosted runner, which costs money.
+fails when a workflow could use a GitHub-hosted runner. In a private repo, those use up your
+account's included minutes and can cost money after that.
 
 The check reads the workflow files and blocks the merge. It does not stop other workflows
 from starting, and someone who can edit a workflow can also remove the check, so review
@@ -21,13 +22,14 @@ trust everyone who can open one. In Settings > Actions > General, leave
 
 ## 2. Add the gate
 
-Create `.github/workflows/ci.yml` from the example below, and replace three things:
+Create `.github/workflows/ci.yml` from the example below, and replace four things:
 
 - The SHA after `gate.yml@`: the full 40-character commit SHA of a
   [release of this repo](https://github.com/mike-north/actions/releases).
 - The SHA after `actions/checkout@`: the full commit SHA of a
   [release of checkout](https://github.com/actions/checkout/releases). It is a different SHA.
 - `./run-your-tests`: your own test command.
+- `main`: your default branch, if it has another name.
 
 ```yaml
 name: ci
@@ -55,15 +57,22 @@ at about an hour.
 
 ### If the repo already has CI
 
-Add one step to any job that already runs on a self-hosted runner. The step needs no
-checkout, only `contents: read`:
+Add a job of its own to a workflow that runs on every `pull_request`, without a `paths` or
+`branches` filter. It needs no checkout:
 
 ```yaml
-- uses: mike-north/actions/runner-policy@<40-char sha> # v0.1.0
+runner-policy:
+  runs-on: [self-hosted, pod-host]
+  timeout-minutes: 5
+  permissions:
+    contents: read
+  steps:
+    - uses: mike-north/actions/runner-policy@<40-char sha> # v0.1.0
 ```
 
-Put it in a job that always runs on `pull_request`, with no `if:` condition on the job or
-the step, so that proposed changes are checked before they are merged.
+Do not give the job `needs`, `if:` or `continue-on-error`, and do not reuse its name for
+another job. The first two can skip the job, which GitHub counts as passing, and the third
+hides a failure.
 
 If the repo uses a merge queue, add `merge_group:` to the workflow's triggers in either case.
 
@@ -71,8 +80,13 @@ If the repo uses a merge queue, add `merge_group:` to the workflow's triggers in
 
 Let the workflow run once, so that GitHub knows the check. Then, in Settings > Rules >
 Rulesets, create a ruleset for the default branch that requires a pull request and requires
-the status check `gate / gate`, with GitHub Actions as its source. If you used the single
-step instead, require the job that contains it. Set the ruleset's enforcement to **Active**.
+the status check `gate / gate`, with GitHub Actions as its source. If you added the separate
+job instead, require `runner-policy`. Turn on **Require branches to be up to date before
+merging**, so that an old result cannot outlive a policy change. Set the ruleset's
+enforcement to **Active**.
+
+To test it, open a pull request that sets a job to `runs-on: ubuntu-latest` and check that
+GitHub blocks the merge. Then close it.
 
 Require the gate itself, not only the jobs that depend on it. When the gate fails, those
 jobs are skipped, and GitHub counts a skipped job as passing.
@@ -107,8 +121,8 @@ and again on each push or re-run. The budget is what limits the cost of that.
 | GitHub-hosted runner in a private repo | Change the job's `runs-on` to `[self-hosted, pod-host]`. |
 | runner is unknown | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. |
 | runs-on is unresolved | The runner depends on something the check cannot read, such as a repository variable. Write the labels out, or add an exception. |
-| could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, add an exception, or use the single step with a `token` that can read that repo. The gate workflow has no token input. |
-| could not be read (temporarily unavailable) | GitHub did not answer. Run the job again. An exception does not cover this. |
+| could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, add an exception, or use the separate `runner-policy` job and give its step a `token`. That token replaces the default one, so it needs contents read on both this repo and the other one. The gate workflow has no token input. |
+| could not be read (temporarily unavailable) | The read failed for now, because of an outage or a rate limit. Wait, then run the job again. An exception does not cover this. |
 
 Warnings do not fail the check. The most common one is an action that is not pinned to a
 full commit SHA.
@@ -126,8 +140,9 @@ require-sha-pins: warn
 ```
 
 For a pull request, this file is read from the base commit, so a new exception takes effect
-only after it is merged. Merge the exception first, then update the pull request that needs
-it. An exception never excuses a job that certainly uses the wrong runner.
+only after it is merged. Merge the exception first. Then merge or rebase the base branch into
+the pull request that needs it, and wait for the new check. Re-running the old check is not
+enough. An exception never excuses a job that certainly uses the wrong runner.
 
 ## Making the repo public
 
@@ -142,7 +157,9 @@ outside contributors could otherwise run code on your hosts. Do these in order:
 4. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
 5. Open a pull request that changes every `runs-on` to a GitHub-hosted label such as
-   `ubuntu-latest`. If you use the gate workflow, pass it the same label:
+   `ubuntu-latest`. In the same pull request, replace any reusable workflow that lives in a
+   private repo, because a public repo cannot call it. If you use the gate workflow, pass it
+   the same label:
 
    ```yaml
    gate:
