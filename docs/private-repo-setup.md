@@ -131,11 +131,11 @@ If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 1. Open a pull request with the workflow from step 3, from a branch in the same repo. Wait
    until the check passes, then merge it. GitHub lets you require only a check that has
    passed in the repo in the last seven days.
-2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch, and
-   any other branch you maintain, such as a release branch. It should require a pull request and requires the status check `gate / gate`, or `runner-policy` if you used
-   the separate check, with GitHub Actions as its source. Turn on **Require branches to be up
-   to date before merging**, so that an old result cannot outlive a policy change. Set the
-   enforcement to **Active**.
+2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch and any
+   other branch you maintain, such as a release branch. Have it require a pull request and the
+   status check `gate / gate`, or `runner-policy` if you used the separate check, with GitHub
+   Actions as its source. Turn on **Require branches to be up to date before merging**, so
+   that an old result cannot outlive a policy change. Set the enforcement to **Active**.
 3. Open a second pull request that adds a job with `runs-on: ubuntu-latest` and the single
    step `run: "true"`. The required check should fail with "GitHub-hosted runner in a private
    repo", and GitHub should block the merge because of it. Then close the pull request.
@@ -163,7 +163,8 @@ updates:
 GitHub treats workflow runs started by Dependabot like runs from a fork. With fork workflows
 off, as in step 2, the required check may not run on its pull requests. If you give the check a
 `token` from a secret, it can also fail there, because those runs cannot read Actions secrets.
-In either case, make the same change on a branch of your own and open the pull request from there.
+In either case, make the same change on a branch of your own and open the pull request from
+there.
 
 ## When the gate fails
 
