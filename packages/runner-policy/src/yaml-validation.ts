@@ -36,9 +36,12 @@ export function validateYaml(node: unknown, aliasTarget: (alias: import('yaml').
     for (const item of node.items) { const error = validateYaml(item, aliasTarget, path, depth + 1, budget, active); if (error) return error; }
   }
   else if (isScalar(node)) {
-    if (node.type === 'PLAIN' && typeof node.value === 'number') {
+    if (node.type === 'PLAIN' && (typeof node.value === 'number' || node.value === unresolved)) {
       const source = node.source ?? '';
-      if (!certainDecimal(source)) node.value = unresolved;
+      if (!certainDecimal(source)) {
+        if (path[0] === 'jobs' && path[2] === 'runs-on') return { message: 'Invalid runs-on declaration', offset };
+        node.value = unresolved;
+      }
     }
   }
 }

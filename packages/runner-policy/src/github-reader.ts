@@ -16,6 +16,19 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
   const queue: (() => void)[] = [];
   async function acquire() { if (active >= 4) await new Promise<void>(resolve => queue.push(resolve)); else active++; }
   function release() { const next = queue.shift(); if (next) next(); else active--; }
+  async function cancel(body: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
+    if (!body) return;
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        body.cancel().catch(() => {}),
+        new Promise<void>(resolve => {
+          onAbort = () => resolve();
+          if (signal.aborted) resolve(); else signal.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+    } finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
+  }
   async function read(path: string, query: string, accept: string, signal: AbortSignal, tagLookup = false): Promise<ReadResult | { status: 'try-heads' }> {
     let url = new URL(base);
     url.pathname = `${prefix}${path}`;
@@ -28,7 +41,8 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
       const response = await fetcher(url, { headers, redirect: 'manual', signal });
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location');
-        if (!location || redirects === 5) return { status: 'not-found' };
+        await cancel(response.body, signal);
+        if (!location || redirects !== 0) return { status: 'not-found' };
         let next: URL;
         try { next = new URL(location, url); } catch { return { status: 'not-found' }; }
         const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/repositories/[0-9]+${suffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
@@ -36,11 +50,14 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
         url = next;
         continue;
       }
-      if (response.status === 429 || response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))) return { status: 'unavailable' };
-      if (tagLookup && [404, 422].includes(response.status)) return { status: 'try-heads' };
-      if (response.status >= 500) return { status: 'unavailable' };
-      if (!response.ok || !response.body) return { status: 'not-found' };
-      if (Number(response.headers.get('content-length')) > 2000000) return { status: 'too-large' };
+      if (!response.ok || !response.body || Number(response.headers.get('content-length')) > 2000000) {
+        await cancel(response.body, signal);
+        if (response.status === 429 || response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))) return { status: 'unavailable' };
+        if (tagLookup && [404, 422].includes(response.status)) return { status: 'try-heads' };
+        if (response.status >= 500) return { status: 'unavailable' };
+        if (!response.ok || !response.body) return { status: 'not-found' };
+        return { status: 'too-large' };
+      }
       const reader = response.body.getReader();
       const chunks: Uint8Array[] = [];
       let size = 0;
@@ -48,7 +65,7 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
         const { done, value } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        if (size > 2000000) { void reader.cancel().catch(() => {}); return { status: 'too-large' }; }
+        if (size > 2000000) { reader.releaseLock(); await cancel(response.body, signal); return { status: 'too-large' }; }
         chunks.push(value);
       }
       const bytes = new Uint8Array(size);

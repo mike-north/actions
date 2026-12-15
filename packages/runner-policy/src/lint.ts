@@ -37,7 +37,22 @@ function runnerValue(value: unknown): unknown {
   return value;
 }
 function hasUnresolved(value: unknown): boolean {
-  return value === unresolved || typeof value === 'string' && value.includes('${{') || Array.isArray(value) && value.some(hasUnresolved) || record(value) && Object.values(value).some(hasUnresolved);
+  return value === unresolved || Array.isArray(value) && value.some(hasUnresolved) || record(value) && Object.values(value).some(hasUnresolved);
+}
+function couldBeAllowed(value: unknown, visibility: Visibility, options?: ClassifyOptions): boolean {
+  if (value === unresolved) return true;
+  const mapping = record(value) ? value : undefined;
+  const labels = mapping ? mapping.labels : value;
+  const values = labels === undefined ? [] : Array.isArray(labels) ? labels : [labels];
+  if (visibility === 'public') {
+    return (!mapping || mapping.group === undefined || mapping.group === unresolved) &&
+      values.every(label => label === unresolved || classify(label, options).class === 'github-hosted');
+  }
+  if (visibility !== 'private' && visibility !== 'internal') return false;
+  if (values.includes(unresolved)) return true;
+  if (mapping?.group === unresolved && (options?.selfHostedGroups?.length ?? 0) > 0) return true;
+  const withoutUnknownGroup = mapping?.group === unresolved ? Object.fromEntries(Object.entries(mapping).filter(([key]) => key !== 'group')) : value;
+  return classify(withoutUnknownGroup, options).class === 'self-hosted';
 }
 function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   if (!dispatch && type !== 'string' && type !== 'number' && type !== 'boolean') return unresolved;
@@ -217,6 +232,9 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (!hasRuns && Object.keys(raw).some(key => !['name', 'uses', 'with', 'secrets', 'strategy', 'needs', 'if', 'concurrency', 'permissions'].includes(key))) {
       problem(file, line, chain, 'Invalid reusable workflow job field'); return false;
     }
+    if (!hasRuns && Object.hasOwn(raw, 'secrets') && raw.secrets !== 'inherit' && !record(raw.secrets)) {
+      problem(file, line, chain, 'Invalid reusable workflow secrets'); return false;
+    }
     if (hasRuns && !validRunner(raw['runs-on'])) { problem(file, workflow.lines.get(`${id}:runs-on`) ?? line, chain, 'Invalid runs-on declaration'); return false; }
     if (raw.with !== undefined) {
       const provided = raw.with;
@@ -264,7 +282,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const at = workflow.lines.get(`${id}:runs-on`) ?? line;
           const display = resolved === undefined ? 'undefined' : JSON.stringify(resolved);
           const description = whollyUnresolved ? 'runs-on is unresolved' : runner.class === 'unknown' ? 'runner is unknown' : `${runner.class === 'github-hosted' ? 'GitHub-hosted' : 'self-hosted'} runner in a ${options.visibility} repo`;
-          const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: possible || runner.class === 'unknown' && hasUnresolved(value) && JSON.stringify(raw['runs-on'])?.includes('${{') ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
+          const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: possible || hasUnresolved(value) && couldBeAllowed(value, options.visibility, options.classifyOptions) ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
           add(result.jobs, finding);
           if (!isClassAllowed(runner.class, options.visibility)) report(finding);
           if (runner.class === 'self-hosted' && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(' -> ')} has unknown self-hosted labels: ${runner.unknownLabels.join(', ')}` });

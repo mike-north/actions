@@ -99,13 +99,64 @@ test('reader bounds response body and timeout', async () => {
 });
 
 test('unresolved runner collections can be excused without excusing literal unknown labels', async () => {
-  for (const runner of ['["${{ vars.RUNNER }}"]', '[linux, "${{ vars.X }}"]', '{group: "${{ vars.GROUP }}", labels: [linux]}']) {
+  for (const runner of ['["${{ vars.RUNNER }}"]', '[ubuntu-latest, "${{ vars.X }}"]', '{group: "${{ vars.GROUP }}", labels: [ubuntu-latest]}']) {
     const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on: push\njobs:\n  call: {runs-on: ${runner}}\n`, allowUnresolved: ['main.yml:call'] });
     assert.equal(result.violations.length, 0, runner);
     assert.equal(result.warnings[0]?.reason, 'unresolved-runner', runner);
   }
   const literal = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => 'on: push\njobs:\n  call: {runs-on: [linux, custom]}\n', allowUnresolved: ['main.yml:call'] });
   assert.equal(literal.violations[0]?.reason, 'runner');
+  for (const visibility of ['public', 'private'] as const) {
+    const result = await lint({ visibility, entryFiles: [main], readFile: async () => 'on: push\njobs:\n  call: {runs-on: [linux, "${{ vars.X }}"]}\n', allowUnresolved: ['main.yml:call'] });
+    assert.equal(visibility === 'public' ? result.violations[0]?.reason : result.warnings[0]?.reason, visibility === 'public' ? 'runner' : 'unresolved-runner');
+  }
+});
+
+test('known remote runner constraints and numeric types cannot be excused', async () => {
+  for (const [runner, reason] of [
+    ['[third-party-linux, "${{ vars.LABEL }}"]', 'runner'],
+    ['"${{ \'third-party-${{ literal }}\' }}"', 'runner'],
+    ['[1e3, "${{ vars.LABEL }}"]', 'invalid'],
+  ]) {
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => ({ status: 'found', commit: sha, text: `on: workflow_call\njobs:\n  test: {runs-on: ${runner}}\n` }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+    assert.ok(result.violations.some(f => f.reason === reason), runner);
+  }
+});
+
+test('malformed child secrets are rejected before reading under either warning mechanism', async () => {
+  for (const warning of [{ unavailable: 'warn' as const }, { allowUnresolved: ['main.yml:call'] }]) {
+    let reads = 0;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => {
+      reads++;
+      return reads === 1 ? { status: 'found', commit: sha, text: 'on: workflow_call\njobs:\n  child: {uses: acme/repo/.github/workflows/child.yml@main, secrets: 123}\n' } : { status: 'unavailable' };
+    }, requireShaPins: 'off', ...warning });
+    assert.ok(result.violations.some(f => f.reason === 'invalid'));
+    assert.equal(reads, 1);
+  }
+});
+
+test('reader rejects a second rename redirect', async () => {
+  let calls = 0;
+  const reader = createGitHubReader({ fetch: async input => {
+    calls++;
+    const url = new URL(String(input));
+    return new Response('discard', { status: 301, headers: { location: url.href.replace(calls === 1 ? '/repos/a/b/' : '/repositories/123/', calls === 1 ? '/repositories/123/' : '/repositories/456/') } });
+  } });
+  assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'not-found');
+  assert.equal(calls, 2);
+});
+
+test('discarded streaming responses are cancelled within the concurrency bound', async () => {
+  let open = 0, maximum = 0, cancelled = 0;
+  const reader = createGitHubReader({ fetch: async () => {
+    open++; maximum = Math.max(maximum, open);
+    return new Response(new ReadableStream({ async cancel() { await new Promise(resolve => setTimeout(resolve, 5)); open--; cancelled++; } }), { status: 404 });
+  } });
+  const results = await Promise.all(Array.from({ length: 8 }, () => reader({ owner: 'a', repo: 'b', path: 'x', ref: sha })));
+  assert.ok(results.every(result => result.status === 'not-found'));
+  assert.equal(cancelled, 8);
+  assert.equal(open, 0);
+  assert.ok(maximum <= 4);
 });
 
 test('remote size limits remain violations with both exception settings', async () => {
