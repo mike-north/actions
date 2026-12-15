@@ -55,6 +55,7 @@ Create `.github/workflows/ci.yml` from the example below, and replace four thing
 name: ci
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 permissions:
@@ -106,6 +107,7 @@ This does the same job without the shared workflow. Create
 name: runner-policy
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 permissions:
@@ -123,8 +125,9 @@ first example without the `gate` job and the `needs: gate` line.
 
 ### For either one
 
-Run the check on every `pull_request` event, without a `paths` or `branches` filter. Do not
-give its job `needs`, `if:` or `continue-on-error`, and do not reuse its name for another job.
+Run the check on `pull_request`, with the `types` shown above and no `paths` or `branches`
+filter. The `edited` type runs it again when someone points the pull request at another branch,
+which GitHub does not do by default. Do not give its job `needs`, `if:` or `continue-on-error`, and do not reuse its name for another job.
 The first two can skip the job, which GitHub counts as passing, and the third hides a failure.
 
 If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
@@ -196,8 +199,9 @@ allow-unresolved:
 require-sha-pins: warn
 ```
 
-For a pull request, this file is read from the base commit, so a new exception takes effect
-only after it is merged. Merge the exception first. Then merge or rebase the base branch into
+For a pull request or a merge queue, this file is read from the base commit, so a new exception
+takes effect only after it is merged. For a push or any other event, it is read from the
+default branch. Merge the exception first. Then merge or rebase the base branch into
 the pull request that needs it, and wait for the new check. Re-running the old check is not
 enough. An exception never excuses a job that certainly uses the wrong runner.
 
@@ -242,8 +246,8 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    any of those tokens that nothing else uses.
 3. Remove the repo from the runner GitHub App. In Settings > Actions > Runners, check that
    no self-hosted runner is available to the repo.
-4. Going public also publishes the logs of past workflow runs. Delete any run whose log holds
-   something private.
+4. Going public also publishes the logs and artifacts of past workflow runs. Delete any run or
+   artifact that holds something private.
 5. Change the repo's visibility to public.
 6. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
