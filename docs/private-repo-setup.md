@@ -4,11 +4,12 @@ This guide makes a private repo run its CI on self-hosted runners, and adds a ch
 fails when a workflow could use a GitHub-hosted runner. In a private repo, those use up your
 account's included allowance and can cost money after that.
 
-The check reads the workflow files and blocks merges into the branches you require it on. It does not stop other workflows
-from starting, and someone who can edit a workflow can also remove the check, so review
-changes under `.github/` before you merge them. Write runner labels out in the workflow. If a
-manual run takes its runner from a free-text input, the check sees only the input's default
-value, so use a `choice` input whose options are all self-hosted instead.
+The check reads the workflow files and blocks merges into the branches you require it on. It
+does not stop other workflows from starting, and someone who can edit a workflow can also
+remove the check, so review changes under `.github/` before you merge them. Write runner
+labels out in the workflow. If a manual run takes its runner from a free-text input, the check
+sees only the input's default value, so use a `choice` input whose options are all self-hosted
+instead.
 
 ## 1. Set a spending limit
 
@@ -47,7 +48,8 @@ Create `.github/workflows/ci.yml` from the example below, and replace four thing
 - The SHA after `actions/checkout@`: the full commit SHA of a
   [release of checkout](https://github.com/actions/checkout/releases). It is a different SHA.
 - `./run-your-tests`: your own test command.
-- `main`: your default branch, if it has another name. Put it in quotes.
+- `main`: your default branch, if it has another name. Put it in quotes, and escape any
+  characters that GitHub treats as a pattern, such as `+`.
 
 ```yaml
 name: ci
@@ -70,9 +72,9 @@ jobs:
 ```
 
 The gate reads every workflow in the repo at the commit being tested, so it covers workflows
-other than this one. A workflow whose only trigger is `workflow_call`, and that nothing in the repo
-calls, is the exception: its runners are checked only in the repos that call it. Keep `timeout-minutes` under 60, because the runner host stops any job
-at about an hour.
+other than this one. A workflow whose only trigger is `workflow_call`, and that nothing in the
+repo calls, is the exception: its runners are checked only in the repos that call it. Keep
+`timeout-minutes` under 60, because the runner host stops any job at about an hour.
 
 ### If the repo already has CI
 
@@ -121,21 +123,21 @@ first example without the `gate` job and the `needs: gate` line.
 
 ### For either one
 
-Run the check on every pull request, without a `paths` or `branches` filter. Do not give its
-job `needs`, `if:` or `continue-on-error`, and do not reuse its name for another job. The
-first two can skip the job, which GitHub counts as passing, and the third hides a failure.
+Run the check on every `pull_request` event, without a `paths` or `branches` filter. Do not
+give its job `needs`, `if:` or `continue-on-error`, and do not reuse its name for another job.
+The first two can skip the job, which GitHub counts as passing, and the third hides a failure.
 
 If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 
 ## 4. Make the check required
 
 1. Open a pull request with the workflow from step 3, from a branch in the same repo. Wait
-   until the check passes, then merge it. GitHub lets you require only a check that has
-   passed in the repo in the last seven days.
-2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch. Have
-   it require a pull request and the status check `gate / gate`, or `runner-policy` if you used the separate check, with GitHub
-   Actions as its source. Turn on **Require branches to be up to date before merging**, so
-   that an old result cannot outlive a policy change. Set the enforcement to **Active**.
+   until the check passes, then merge it. This shows you the check's exact name.
+2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch. Have it
+   require a pull request and the status check `gate / gate`, or `runner-policy` if you used
+   the separate check, with GitHub Actions as its source. Turn on **Require branches to be up
+   to date before merging**, so that an old result cannot outlive a policy change. Set the
+   enforcement to **Active**.
 3. Open a second pull request that adds a job with `runs-on: ubuntu-latest` and the single
    step `run: "true"`. The required check should fail with "GitHub-hosted runner in a private
    repo", and GitHub should block the merge because of it. Then close the pull request.
@@ -214,11 +216,12 @@ If `gate / gate` is already required, switch before you add the call. Add the se
 see it pass and merge it, and change the required check in the ruleset to `runner-policy`. Then
 remove the gate together with every `needs: gate`.
 
-If you would rather not create a token, an exception turns the "could not be read; a token with
-contents read is needed" failure for that job into a warning, but then nothing checks the jobs in that workflow. Read it yourself at
-the pinned SHA, with the inputs you pass, along with every workflow it calls. A call to a
-workflow in another repo must be pinned to a full SHA too, or its runner can change without
-you noticing. Do this again whenever the SHA changes:
+If you would rather not create a token, an exception turns the "could not be read; a token
+with contents read is needed" failure for that job into a warning, but then nothing checks the
+jobs in that workflow. Read it yourself at the pinned SHA, with the inputs you pass, along
+with every workflow it calls. A call to a workflow in another repo must be pinned to a full
+SHA too, or its runner can change without you noticing. Do this again whenever the SHA
+changes:
 
 ```yaml
 allow-unresolved:
@@ -239,10 +242,12 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    any of those tokens that nothing else uses.
 3. Remove the repo from the runner GitHub App. In Settings > Actions > Runners, check that
    no self-hosted runner is available to the repo.
-4. Change the repo's visibility to public.
-5. Enable Actions again. Before anything else, set the approval rule for fork pull requests
+4. Going public also publishes the logs of past workflow runs. Delete any run whose log holds
+   something private.
+5. Change the repo's visibility to public.
+6. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
-6. Open a pull request that moves everything to GitHub-hosted runners:
+7. Open a pull request that moves everything to GitHub-hosted runners:
    - Change every `runs-on` to a GitHub-hosted label such as `ubuntu-latest`.
    - For each reusable workflow you call, change its runner input, or move to a SHA whose jobs
      use GitHub-hosted runners.
