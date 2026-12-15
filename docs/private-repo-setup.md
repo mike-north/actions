@@ -47,7 +47,7 @@ Create `.github/workflows/ci.yml` from the example below, and replace four thing
 - The SHA after `actions/checkout@`: the full commit SHA of a
   [release of checkout](https://github.com/actions/checkout/releases). It is a different SHA.
 - `./run-your-tests`: your own test command.
-- `main`: your default branch, if it has another name.
+- `main`: your default branch, if it has another name. Put it in quotes.
 
 ```yaml
 name: ci
@@ -70,8 +70,8 @@ jobs:
 ```
 
 The gate reads every workflow in the repo at the commit being tested, so it covers workflows
-other than this one. A reusable workflow that nothing in the repo calls is the exception: its
-runners are checked only in the repos that call it. Keep `timeout-minutes` under 60, because the runner host stops any job
+other than this one. A workflow whose only trigger is `workflow_call`, and that nothing in the repo
+calls, is the exception: its runners are checked only in the repos that call it. Keep `timeout-minutes` under 60, because the runner host stops any job
 at about an hour.
 
 ### If the repo already has CI
@@ -82,7 +82,8 @@ ones:
 - A job with steps: set `runs-on: [self-hosted, pod-host]`.
 - A job that calls a reusable workflow with `uses:`: it cannot have `runs-on`. Set the
   workflow's runner input if it has one. Otherwise change the called workflow and update the
-  SHA you call it by, or stop using it.
+  SHA you call it by, or stop using it. A reusable workflow can use your runners only if it
+  has the same owner as this repo, so copy in the jobs of any that does not.
 
 Then add the `gate` job to your workflow, or use the separate check. If the workflow sets
 `permissions`, make sure the `gate` job gets `contents: read`:
@@ -131,14 +132,16 @@ If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 1. Open a pull request with the workflow from step 3, from a branch in the same repo. Wait
    until the check passes, then merge it. GitHub lets you require only a check that has
    passed in the repo in the last seven days.
-2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch and any
-   other branch you maintain, such as a release branch. Have it require a pull request and the
-   status check `gate / gate`, or `runner-policy` if you used the separate check, with GitHub
+2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch. Have
+   it require a pull request and the status check `gate / gate`, or `runner-policy` if you used the separate check, with GitHub
    Actions as its source. Turn on **Require branches to be up to date before merging**, so
    that an old result cannot outlive a policy change. Set the enforcement to **Active**.
 3. Open a second pull request that adds a job with `runs-on: ubuntu-latest` and the single
    step `run: "true"`. The required check should fail with "GitHub-hosted runner in a private
    repo", and GitHub should block the merge because of it. Then close the pull request.
+
+Merges into other branches, such as a release branch, are not blocked yet. To cover one, merge
+the workflow into it first, then add the branch to the ruleset.
 
 Require the gate itself, not only the jobs that depend on it. When the gate fails, those
 jobs are skipped, and GitHub counts a skipped job as passing.
@@ -208,11 +211,11 @@ The other repo must have the same owner as this one. Two separate things need ac
   token input.
 
 If `gate / gate` is already required, switch before you add the call. Add the separate check,
-see it pass and merge it, change the required check in the ruleset to `runner-policy`, and
-then remove the gate.
+see it pass and merge it, and change the required check in the ruleset to `runner-policy`. Then
+remove the gate together with every `needs: gate`.
 
-If you would rather not create a token, an exception turns the "could not be read" failure for
-that job into a warning, but then nothing checks the jobs in that workflow. Read it yourself at
+If you would rather not create a token, an exception turns the "could not be read; a token with
+contents read is needed" failure for that job into a warning, but then nothing checks the jobs in that workflow. Read it yourself at
 the pinned SHA, with the inputs you pass, along with every workflow it calls. A call to a
 workflow in another repo must be pinned to a full SHA too, or its runner can change without
 you noticing. Do this again whenever the SHA changes:
