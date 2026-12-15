@@ -1,0 +1,18 @@
+on: push
+env:
+  FLAG: yes
+  flag: no
+  DATE: 2020-01-01
+  TIME: 1:30
+  EXTRA: &extra [on, off, y, n, 012, 1e30, .inf]
+  COPY: *extra
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env: {Name: yes, name: no}
+    strategy:
+      matrix:
+        python: [3.9, 3.10, 3.11]
+    steps:
+      - run: echo '${{ matrix.python }}'
+        env: {Name: yes, name: no}

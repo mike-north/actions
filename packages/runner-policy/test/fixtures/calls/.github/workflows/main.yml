@@ -1,0 +1,9 @@
+on: push
+jobs:
+  call:
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, self-hosted]
+    uses: ./.github/workflows/reuse.yml
+    with:
+      runner: ${{ matrix.runner }}

@@ -1,0 +1,9 @@
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        default: ubuntu-latest
+jobs:
+  unit:
+    runs-on: ${{ inputs.runner }}
