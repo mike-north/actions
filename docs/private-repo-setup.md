@@ -8,10 +8,11 @@ The check reads the workflow files and blocks merges into the branches you requi
 does not stop other workflows from starting, and someone who can edit a workflow can also
 remove the check, so review changes under `.github/` before you merge them.
 
-It has one known gap: if a manual run takes its runner from a free-text input, the check looks
-only at the default value, so it can pass while someone types in a GitHub-hosted runner. Write
-the labels out instead. If people must choose, use a `choice` input in a workflow that only
-runs manually, with `runs-on: [self-hosted, "${{ inputs.runner }}"]`.
+It also has a gap. When a manual run takes typed input, as text or a number, the check looks
+only at the default value. If that input affects the runner, the check can pass while someone
+types a value that picks a GitHub-hosted one. Write the labels out instead. If people must
+choose, use a `choice` input in a workflow that only runs manually, with
+`runs-on: [self-hosted, "${{ inputs.runner }}"]`.
 
 ## 1. Set a spending limit
 
@@ -146,6 +147,8 @@ another commit. If your CI needs those filters, use the separate check.
 Do not give the check's job `needs`, `if:` or `continue-on-error`, and do not reuse its name
 for another job. The first two can skip the job, which GitHub counts as passing, and the third
 hides a failure.
+
+If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 
 ## 4. Make the check required
 
