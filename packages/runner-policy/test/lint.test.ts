@@ -278,7 +278,8 @@ test('unresolved matrix axes only affect runners that use or match them', async 
   assert.equal(dependent.violations[0]?.class, 'unknown');
   for (const kind of ['include', 'exclude']) {
     const matching = await lintText(`${base}        ${kind}: [{suite: stable}]\n    runs-on: \${{ matrix.os }}\n`);
-    assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    if (kind === 'include') assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    else assert.equal(matching.violations.length, 0, kind);
   }
   const shortCircuit = await lintText(`${base}    runs-on: \${{ matrix.os || (matrix.suite != 'stable' && 'self-hosted') }}\n`);
   assert.equal(shortCircuit.violations.length, 0);
@@ -413,7 +414,7 @@ test('matrix limit applies after excludes, with bounded expansion work', () => {
   const result = matrices({ n: values, exclude: [{ n: 256 }] }, {});
   assert.equal(result.length, 256);
   assert.deepEqual(result[255], { n: 255 });
-  assert.deepEqual(matrices({ n: Array.from({ length: 10001 }, () => 0), exclude: [{ n: 0 }] }, {}), [unresolved]);
+  assert.throws(() => matrices({ n: Array.from({ length: 10001 }, () => 0), exclude: [{ n: 0 }] }, {}), /limit/);
 });
 
 test('cached parse failures preserve each caller chain and the entry diagnostic', async () => {

@@ -36,10 +36,23 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
   if (additions.some(v => !v) || exclusions.some(v => !v)) return [unresolved];
   const included = additions as Record<string, unknown>[];
   const excluded = exclusions as Record<string, unknown>[];
-  // An unknown value can change whether an include or exclude matches.
-  for (const entry of [...included, ...excluded]) {
-    if (hasUnresolved(entry) || Object.keys(entry).some(key => Object.hasOwn(axes, key) && hasUnresolved(axes[key]))) return [unresolved];
-  }
+  let uncertain = false;
+  const affected = new Set<string>();
+  const compare = (a: unknown, b: unknown): boolean | undefined => hasUnresolved(a) || hasUnresolved(b) ? undefined : equal(a, b);
+  const match = (item: Record<string, unknown>, entry: Record<string, unknown>, include: boolean): boolean | undefined => {
+    let unknown = false;
+    for (const [key, value] of Object.entries(entry)) {
+      if (!Object.hasOwn(item, key)) { if (!include) return false; continue; }
+      const same = compare(item[key], value);
+      if (same === false) return false;
+      if (same === undefined) unknown = true;
+    }
+    return unknown ? undefined : true;
+  };
+  const mark = (entry: Record<string, unknown>) => {
+    uncertain = true;
+    for (const key of Object.keys(entry)) affected.add(key);
+  };
   const axisEntries = Object.entries(axes).map(([key, values]) => [key, values === unresolved ? [unresolved] : values as unknown[]] as const);
   const combinations: Record<string, unknown>[] = [];
   let expansionWork = 0;
@@ -51,7 +64,9 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
       for (const entry of excluded) {
         charge(1);
         if (++expansionWork > 10000) { exceeded = true; return; }
-        if (Object.entries(entry).every(([k, v]) => Object.hasOwn(item, k) && equal(item[k], v))) return;
+        const matches = match(item, entry, false);
+        if (matches === true) return;
+        if (matches === undefined) { mark(entry); return; }
       }
       combinations.push(item);
       if (combinations.length > 256) exceeded = true;
@@ -64,19 +79,37 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
     }
   }
   if (axisEntries.length) enumerate(0, {});
-  if (exceeded) return [unresolved];
+  if (exceeded) throw new Error('matrix expansion limit');
   const originals = combinations.map(item => ({ ...item }));
   for (const addition of included) {
     let matched = false;
+    let maybeMatched = false;
+    if (Object.keys(addition).some(key => Object.hasOwn(axes, key) && hasUnresolved(axes[key]))) {
+      mark(addition);
+      for (const key of Object.keys(axes)) if (!Object.hasOwn(addition, key)) affected.add(key);
+    }
     for (const [i, original] of originals.entries()) {
       charge(1);
-      if (++expansionWork > 10000) return [unresolved];
-      if (Object.entries(addition).every(([k, v]) => !Object.hasOwn(original, k) || equal(original[k], v))) {
+      if (++expansionWork > 10000) throw new Error('matrix expansion limit');
+      const matches = match(original, addition, true);
+      if (matches === undefined) { mark(addition); maybeMatched = true; continue; }
+      if (matches) {
         combinations[i] = { ...combinations[i], ...addition }; matched = true;
       }
     }
-    if (!matched) combinations.push({ ...addition });
-    if (combinations.length > 256) return [unresolved];
+    if (!matched && !maybeMatched && !hasUnresolved(addition)) combinations.push({ ...addition });
+    if (hasUnresolved(addition)) {
+      mark(addition);
+      for (const key of Object.keys(axes)) if (!Object.hasOwn(addition, key)) affected.add(key);
+    }
+    if (combinations.length > 256) throw new Error('matrix expansion limit');
+  }
+  if (uncertain) {
+    const keys = new Set([...Object.keys(axes), ...included.flatMap(entry => Object.keys(entry))]);
+    combinations.unshift(Object.fromEntries([...keys].map(key => {
+      const values = combinations.length ? combinations.map(row => row[key]) : Array.isArray(axes[key]) ? axes[key] as unknown[] : [];
+      return [key, affected.has(key) || !values.length || values.some(value => !equal(value, values[0])) ? unresolved : values[0]];
+    })));
   }
   return combinations.length ? combinations : [unresolved];
 }

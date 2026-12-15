@@ -1,7 +1,9 @@
 import { LineCounter, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from './classify.js';
-import { asciiKey, certainDecimal, resolve, unresolved } from './expressions.js';
+import { asciiKey, resolve, unresolved } from './expressions.js';
 import { matrices } from './matrix.js';
+import { validateYaml } from './yaml-validation.js';
+import { isCommit, validRequest } from './references.js';
 import type { Visibility } from './visibility.js';
 import type { RemoteRequest, RemoteResult } from './github-reader.js';
 
@@ -36,49 +38,8 @@ function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   }
   return (type === 'number' && typeof value === 'number' || type === 'boolean' && typeof value === 'boolean') ? value : unresolved;
 }
-type Workflow = { data: Record<string, unknown>; lines: Map<string, number>; pins: { line: number; uses: string }[] };
+type Workflow = { commit?: string; data: Record<string, unknown>; lines: Map<string, number>; pins: { line: number; uses: string }[] };
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean; unavailable?: boolean; limit?: boolean };
-
-// Validate mapping keys and preserve uncertain numbers as unresolved values.
-function validateYaml(node: unknown, aliasTarget: (alias: import('yaml').Alias) => unknown, path: string[] = [], depth = 0, budget = { nodes: 0, aliasOffset: 0 }, active = new Set<unknown>()): { message: string; offset: number } | undefined {
-  const offset = (node as { range?: number[] } | null)?.range?.[0] ?? 0;
-  if (++budget.nodes > 75000 || depth > 100) return { message: 'Workflow YAML structure limit exceeded', offset };
-  if (!node || typeof node !== 'object') return;
-  if (isAlias(node)) {
-    if (!active.size) budget.aliasOffset = offset;
-    const target = aliasTarget(node);
-    if (!target || active.has(target)) return;
-    active.add(target);
-    const error = validateYaml(target, aliasTarget, path, depth + 1, budget, active);
-    active.delete(target);
-    return error;
-  }
-  if (isMap(node)) {
-    const keys = new Set<string>();
-    const folded = new Set<string>();
-    const compared = path.length === 0 || path[0] === 'jobs' && (path.length <= 2 || path[2] === 'strategy' && (path.length <= 4 || path[3] === 'matrix') || path[2] === 'with' && path.length === 3) || path[0] === 'on' && (path.length <= 2 || path[2] === 'inputs' && path.length <= 4);
-    for (const pair of node.items) {
-      const keyOffset = (pair.key as { range?: number[] } | null)?.range?.[0] ?? offset;
-      if (!isScalar(pair.key) || pair.key.value === null || typeof pair.key.value === 'object') return { message: 'Workflow YAML mapping key must be a scalar', offset: keyOffset };
-      const name = String(pair.key.value);
-      const lower = name.toLowerCase();
-      if (name === '<<' && pair.key.type === 'PLAIN') return { message: 'Workflow YAML merge keys are unsupported', offset: keyOffset };
-      if (keys.has(name)) return { message: `Duplicate workflow YAML key: ${name}`, offset: keyOffset };
-      if (compared && folded.has(lower)) return { message: `Case-insensitive workflow YAML key collision: ${name}`, offset: keyOffset };
-      keys.add(name); folded.add(lower);
-      const error = validateYaml(pair.value, aliasTarget, [...path, lower], depth + 1, budget, active);
-      if (error) return error;
-    }
-  } else if (isSeq(node)) {
-    for (const item of node.items) { const error = validateYaml(item, aliasTarget, path, depth + 1, budget, active); if (error) return error; }
-  }
-  else if (isScalar(node)) {
-    if (node.type === 'PLAIN' && typeof node.value === 'number') {
-      const source = node.source ?? '';
-      if (!certainDecimal(source)) node.value = unresolved;
-    }
-  }
-}
 
 export async function lint(options: LintOptions): Promise<LintResult> {
   const result: LintResult = { jobs: [], violations: [], warnings: [] };
@@ -118,12 +79,15 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (promise) return promise;
     promise = (async () => {
       let text: string | undefined;
+      let commit: string | undefined;
       if (remote) {
         let response: RemoteResult;
         try { response = options.readRemote ? await options.readRemote(remote) : { status: 'unavailable' }; }
         catch { response = { status: 'unavailable' }; }
         if (response.status === 'too-large') return { error: 'Workflow exceeds size limit', line: 1, read: false, limit: true };
         if (response.status !== 'found') return { error: 'Workflow could not be read', line: 1, read: true, unavailable: response.status === 'unavailable' };
+        if (!isCommit(response.commit ?? '')) return { error: 'Workflow commit is unreadable', line: 1, read: true };
+        commit = response.commit;
         text = response.text;
       } else {
         try { text = await options.readFile(file); } catch { return { error: 'Workflow could not be read', line: 1, read: true }; }
@@ -146,11 +110,12 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         if (!record(data)) return { error: 'Workflow must be a mapping', line: 1, read: false };
         const lines = new Map<string, number>();
         const pins: { line: number; uses: string }[] = [];
-        const pin = (pair: import('yaml').Pair) => {
-          if (String((pair.key as { value?: unknown })?.value) !== 'uses' || !isScalar(pair.value) || typeof pair.value.value !== 'string') return;
-          const uses = pair.value.value;
+        const pin = (pair: import('yaml').Pair, occurrence?: number) => {
+          const value = isAlias(pair.value) ? pair.value.resolve(doc) : pair.value;
+          if (String((pair.key as { value?: unknown })?.value) !== 'uses' || !isScalar(value) || typeof value.value !== 'string') return;
+          const uses = value.value;
           if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@[^@\s]+$/.test(uses) && !/^[0-9a-f]{40}$/i.test(uses.slice(uses.lastIndexOf('@') + 1))) {
-            pins.push({ line: counter.linePos((pair.key as { range?: number[] })?.range?.[0] ?? 0).line, uses });
+            pins.push({ line: counter.linePos(occurrence ?? (pair.key as { range?: number[] })?.range?.[0] ?? 0).line, uses });
           }
         };
         for (const pair of doc.contents.items) {
@@ -161,9 +126,15 @@ export async function lint(options: LintOptions): Promise<LintResult> {
             lines.set(id, counter.linePos(jobOffset).line);
             const jobValue = isAlias(job.value) ? job.value.resolve(doc) : job.value;
             if (isMap(jobValue)) for (const field of jobValue.items) {
-              pin(field);
-              if (String((field.key as { value?: unknown })?.value) === 'steps' && isSeq(field.value)) {
-                for (const step of field.value.items) if (isMap(step)) for (const field of step.items) pin(field);
+              pin(field, isAlias(job.value) ? jobOffset : undefined);
+              if (String((field.key as { value?: unknown })?.value) === 'steps') {
+                const steps = isAlias(field.value) ? field.value.resolve(doc) : field.value;
+                const stepsOffset = isAlias(job.value) ? jobOffset : isAlias(field.value) ? field.value.range?.[0] : undefined;
+                if (isSeq(steps)) for (const step of steps.items) {
+                  const stepValue = isAlias(step) ? step.resolve(doc) : step;
+                  const occurrence = stepsOffset ?? (isAlias(step) ? step.range?.[0] : undefined);
+                  if (isMap(stepValue)) for (const item of stepValue.items) pin(item, occurrence);
+                }
               }
               const key = String((field.key as { value?: unknown })?.value);
               const offset = (field.key as { range?: number[] })?.range?.[0] ?? jobOffset;
@@ -171,7 +142,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
             }
           }
         }
-        return { workflow: { data, lines, pins } };
+        return { workflow: { data, lines, pins, commit } };
       } catch (error) { return { error: `Invalid workflow YAML: ${error instanceof Error ? error.message : 'unknown error'}`, line: 1, read: false }; }
     })();
     cache.set(key, promise);
@@ -257,7 +228,12 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         }
         const scope = { inputs, matrix };
         if (hasRuns) {
-          const value = resolve(raw['runs-on'], scope, typeof raw['runs-on'] !== 'string', charge);
+          const declaration = raw['runs-on'];
+          const scalar = (v: unknown) => typeof v === 'string' && !!v.trim();
+          const labels = (v: unknown) => scalar(v) || Array.isArray(v) && v.every(scalar);
+          const valid = labels(declaration) || record(declaration) && Object.keys(declaration).every(k => k === 'group' || k === 'labels') && (!Object.hasOwn(declaration, 'group') || scalar(declaration.group)) && (!Object.hasOwn(declaration, 'labels') || labels(declaration.labels));
+          if (!valid) { problem(file, workflow.lines.get(`${id}:runs-on`) ?? line, jobChain, 'Invalid runs-on declaration'); continue; }
+          const value = resolve(declaration, scope, typeof declaration !== 'string', charge);
           const whollyUnresolved = value === unresolved;
           const resolved = whollyUnresolved ? raw['runs-on'] : runnerValue(value);
           const runner = whollyUnresolved ? { class: 'unknown' as const } : classify(resolved, options.classifyOptions);
@@ -274,7 +250,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const uses = raw.uses;
         const local = typeof uses === 'string' && /^(?:\.\/|\$\/)\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml$/.test(uses) && !uses.includes('..');
         const match = typeof uses === 'string' ? /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9_.-]+)\/(\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml)@([A-Za-z0-9_][A-Za-z0-9_./-]*)$/.exec(uses) : null;
-        if (!local && (!match || match[2]!.includes('..') || match[3]!.includes('..') || match[4]!.includes('..') || match[4]!.includes('//') || match[4]!.endsWith('/') || match[4]!.endsWith('.'))) {
+        if (!local && (!match || !validRequest({ owner: match[1]!, repo: match[2]!, path: match[3]!, ref: match[4]! }))) {
           problem(file, at, jobChain, 'Invalid or unsupported reusable workflow reference'); continue;
         }
         const path = local ? (uses as string).slice(2) : match![3]!;
@@ -301,23 +277,28 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           continue;
         }
         const callee = loaded.workflow;
+        const immutableTarget = target && callee.commit ? { ...target, ref: callee.commit } : target;
+        const immutableIdentity = immutableTarget ? `${immutableTarget.owner.toLowerCase()}/${immutableTarget.repo.toLowerCase()}/${immutableTarget.path}@${immutableTarget.ref}` : identity;
+        if (immutableIdentity !== identity && stack.includes(immutableIdentity)) { problem(file, at, jobChain, 'Reusable workflow call cycle'); continue; }
         const events = triggers(callee.data.on);
         if (!events?.includes('workflow_call')) { problem(file, at, jobChain, `Reusable workflow ${uses} does not declare workflow_call`); continue; }
         const call = record(callee.data.on) && record(callee.data.on.workflow_call) ? callee.data.on.workflow_call : {};
         const provided = raw.with === undefined ? {} : resolve(raw.with, scope, false, charge);
-        if (!record(provided)) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid', undefined, 'unknown', provided === unresolved && JSON.stringify(raw.with)?.includes('${{') ? 'unresolved-inputs' : 'invalid'); continue; }
-        if ([...Object.keys(provided), ...Object.keys(record(call.inputs) ? call.inputs : {})].some(key => !asciiKey(key))) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
-        const supplied = new Set(Object.keys(provided).map(key => key.toLowerCase()));
+        if (!record(provided) && provided !== unresolved) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
+        if (provided === unresolved) problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid', undefined, 'unknown', 'unresolved-inputs');
+        const suppliedValues: Record<string, unknown> = record(provided) ? provided : Object.fromEntries(Object.keys(record(call.inputs) ? call.inputs : {}).map(key => [key, unresolved]));
+        if ([...Object.keys(suppliedValues), ...Object.keys(record(call.inputs) ? call.inputs : {})].some(key => !asciiKey(key))) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
+        const supplied = new Set(Object.keys(suppliedValues).map(key => key.toLowerCase()));
         const definitions = record(call.inputs) ? Object.fromEntries(Object.entries(call.inputs).filter(([key]) => !supplied.has(key.toLowerCase()))) : {};
         const declared = record(call.inputs) ? call.inputs : {};
-        const normalized = Object.fromEntries(Object.entries(provided).map(([key, value]) => {
+        const normalized = Object.fromEntries(Object.entries(suppliedValues).map(([key, value]) => {
           const name = Object.keys(declared).find(k => k.toLowerCase() === key.toLowerCase());
           const def = name === undefined ? undefined : declared[name];
           return [key, inputValue(record(def) ? def.type : undefined, value)];
         }));
         const savedSource = activeSource;
         if (target && !activeSource) activeSource = { file, line: at };
-        await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, identity], undefined, target);
+        await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, immutableIdentity], undefined, immutableTarget);
         activeSource = savedSource;
       }
       } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }

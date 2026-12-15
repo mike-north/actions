@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { lint, createGitHubReader, formatAnnotations, type RemoteRequest } from '../src/index.js';
 
+const sha = 'a'.repeat(40);
 const main = '.github/workflows/main.yml';
 const call = 'Acme/Repo/.github/workflows/a.yml@feature/x';
 const reusable = (runner: string) => `on: workflow_call\njobs:\n  test:\n    runs-on: ${runner}\n`;
@@ -12,13 +13,17 @@ test('remote calls preserve identity, inputs, source, and visibility', async () 
     const requested: RemoteRequest[] = [];
     const result = await lint({ visibility, entryFiles: [main], readFile: async path => path === main ? entry() : reusable('ubuntu-latest'), readRemote: async request => {
       requested.push(request);
-      return { status: 'found', text: request.path.endsWith('/a.yml') ? `on: workflow_call\njobs:\n  child:\n    uses: ${prefix}.github/workflows/b.yml\n    with: {runner: ${visibility === 'public' ? 'self-hosted' : 'ubuntu-latest'}}\n` : `on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  test:\n    runs-on: \${{ inputs.runner }}\n` };
+      return { status: 'found', commit: sha, text: request.path.endsWith('/a.yml') ? `on: workflow_call\njobs:\n  child:\n    uses: ${prefix}.github/workflows/b.yml\n    with: {runner: ${visibility === 'public' ? 'self-hosted' : 'ubuntu-latest'}}\n` : `on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  test:\n    runs-on: \${{ inputs.runner }}\n` };
     } });
     assert.equal(result.violations.length, 1);
-    assert.equal(result.violations[0]?.file, 'Acme/Repo/.github/workflows/b.yml@feature/x');
+    assert.equal(result.violations[0]?.file, `Acme/Repo/.github/workflows/b.yml@${sha}`);
     assert.deepEqual(result.violations[0]?.source, { file: main, line: 4 });
-    assert.equal(requested[1]?.owner, 'Acme');
-    assert.equal(requested[1]?.ref, 'feature/x');
+    assert.equal(result.violations[0]?.runsOn, visibility === 'public' ? 'self-hosted' : 'ubuntu-latest');
+    assert.equal(result.violations[0]?.class, visibility === 'public' ? 'self-hosted' : 'github-hosted');
+    assert.deepEqual(requested, [
+      { owner: 'Acme', repo: 'Repo', path: '.github/workflows/a.yml', ref: 'feature/x' },
+      { owner: 'Acme', repo: 'Repo', path: '.github/workflows/b.yml', ref: sha },
+    ]);
   }
 });
 
@@ -32,7 +37,7 @@ test('deduplication, cycles, unavailable and exceptions', async () => {
   const allowed = await run({ allowUnresolved: ['main.yml:one'], unavailable: 'warn' });
   assert.equal(allowed.violations.length, 0);
   assert.ok(allowed.warnings.some(f => f.message.includes('allowed')));
-  const cycle = await run({ readRemote: async () => ({ status: 'found', text: entry('acme/repo/.github/workflows/a.yml@feature/x').replace('on: push', 'on: workflow_call') }), allowUnresolved: ['main.yml:one'] });
+  const cycle = await run({ readRemote: async () => ({ status: 'found', commit: sha, text: entry('acme/repo/.github/workflows/a.yml@feature/x').replace('on: push', 'on: workflow_call') }), allowUnresolved: ['main.yml:one'] });
   assert.ok(cycle.violations.some(f => /cycle/.test(f.message)));
   assert.ok(cycle.warnings.some(f => f.reason === 'stale-exception'));
   await assert.rejects(run({ allowUnresolved: ['bad'] }), /Malformed/);
@@ -53,25 +58,37 @@ test('annotations escape commands and properties', () => {
   assert.deepEqual(lines, ['::error file=x%2C%25%0A%3A%3Aerror%3A%3Abad,line=2,title=Runner policy::bad%25%0D%0A::error::injected']);
 });
 
-test('reader encodes, follows redirects without leaking credentials, and classifies responses', async () => {
-  const calls: { url: string; auth: string | null }[] = [];
+test('reader resolves refs, permits only verified redirects, and classifies responses', async () => {
+  const calls: { url: string; accept: string | null }[] = [];
   const reader = createGitHubReader({ token: 'secret', fetch: async (input, init) => {
-    calls.push({ url: String(input), auth: new Headers(init?.headers).get('authorization') });
-    return calls.length === 1 ? new Response(null, { status: 302, headers: { location: 'https://other.example/file' } }) : new Response('ok');
+    const url = String(input);
+    calls.push({ url, accept: new Headers(init?.headers).get('accept') });
+    if (url.includes('/commits/tags/')) return new Response(sha);
+    if (url.includes('/repos/')) return new Response(null, { status: 301, headers: { location: `https://api.github.com/repositories/123/contents/.github/workflows/a%20b.yml?ref=${sha}` } });
+    return new Response('ok');
   } });
-  assert.deepEqual(await reader({ owner: 'a', repo: 'b', path: '.github/workflows/a b.yml', ref: 'feature/x' }), { status: 'found', text: 'ok' });
-  assert.match(calls[0]!.url, /a%20b.yml\?ref=feature%2Fx/);
-  assert.equal(calls[0]?.auth, 'Bearer secret');
-  assert.equal(calls[1]?.auth, null);
+  const request = { owner: 'a', repo: 'b', path: '.github/workflows/a b.yml', ref: 'feature/x' };
+  assert.deepEqual(await reader(request), { status: 'found', text: 'ok', commit: sha });
+  assert.match(calls[0]!.url, /commits\/tags\/feature%2Fx/);
+  assert.equal(calls[0]!.accept, 'application/vnd.github.sha');
+  assert.match(calls[1]!.url, new RegExp(`a%20b.yml\\?ref=${sha}`));
+  await reader(request);
+  assert.equal(calls.filter(c => c.url.includes('/commits/')).length, 1);
+  for (const location of ['http://127.0.0.1:8080/file', `https://api.github.com/repositories/123/contents/other?ref=${sha}`, `https://api.github.com/repositories/123/contents/x?ref=other`]) {
+    let count = 0;
+    const read = createGitHubReader({ fetch: async () => { count++; return new Response(null, { status: 302, headers: { location } }); } });
+    assert.equal((await read({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'not-found');
+    assert.equal(count, 1);
+  }
   for (const [status, headers, expected] of [[404, {}, 'not-found'], [403, {}, 'not-found'], [403, { 'x-ratelimit-remaining': '0' }, 'unavailable'], [429, {}, 'unavailable'], [500, {}, 'unavailable']] as const) {
     const read = createGitHubReader({ fetch: async () => new Response(null, { status, headers }) });
-    assert.equal((await read({ owner: 'a', repo: 'b', path: 'x', ref: 'x' })).status, expected);
+    assert.equal((await read({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, expected);
   }
   assert.throws(() => createGitHubReader({ apiUrl: 'http://example.com' }), /HTTPS/);
 });
 
 test('reader bounds response body and timeout', async () => {
-  const request = { owner: 'a', repo: 'b', path: 'x', ref: 'x' };
+  const request = { owner: 'a', repo: 'b', path: 'x', ref: sha };
   const large = createGitHubReader({ fetch: async () => new Response(new Uint8Array(2000001)) });
   assert.equal((await large(request)).status, 'too-large');
   const declaredLarge = createGitHubReader({ fetch: async () => new Response('x', { headers: { 'content-length': '2000001' } }) });
@@ -91,7 +108,7 @@ test('unresolved runner collections can be excused without excusing literal unkn
 });
 
 test('remote size limits remain violations with both exception settings', async () => {
-  for (const response of [{ status: 'too-large' } as const, { status: 'found', text: 'x'.repeat(2000001) } as const]) {
+  for (const response of [{ status: 'too-large' } as const, { status: 'found', commit: sha, text: 'x'.repeat(2000001) } as const]) {
     const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => response, unavailable: 'warn', allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
     assert.equal(result.violations[0]?.reason, 'remote-limit');
     assert.match(result.violations[0]!.message, /size limit/);
@@ -110,10 +127,83 @@ test('only unresolved expressions and inaccessible remote files are excused', as
   assert.equal(invalid.violations[0]?.reason, 'invalid');
   const unreadable = await run(entry(), async () => ({ status: 'not-found' }));
   assert.match(unreadable.warnings[0]!.message, /contents read.*allowed/);
-  const input = await run(`${entry()}    with: \${{ vars.inputs }}\n`, async () => ({ status: 'found', text: reusable('ubuntu-latest') }));
+  const input = await run(`${entry()}    with: \${{ vars.inputs }}\n`, async () => ({ status: 'found', commit: sha, text: reusable('ubuntu-latest') }));
   assert.equal(input.warnings[0]?.reason, 'unresolved-inputs');
-  const badInput = await run(`${entry()}    with: [bad]\n`, async () => ({ status: 'found', text: reusable('ubuntu-latest') }));
+  const badInput = await run(`${entry()}    with: [bad]\n`, async () => ({ status: 'found', commit: sha, text: reusable('ubuntu-latest') }));
   assert.equal(badInput.violations[0]?.reason, 'invalid');
-  const yaml = await run(entry(), async () => ({ status: 'found', text: '- invalid' }));
+  const yaml = await run(entry(), async () => ({ status: 'found', commit: sha, text: '- invalid' }));
   assert.equal(yaml.violations[0]?.reason, 'invalid');
+});
+
+test('unresolved whole inputs still visit every callee job without reporting unused input values', async () => {
+  const caller = `${entry()}    with: \${{ vars.INPUTS }}\n`;
+  const callee = `on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  independent: {runs-on: self-hosted}\n  bad: {}\n  dependent: {runs-on: "\${{ inputs.runner }}"}\n`;
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => caller, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+  assert.ok(result.warnings.some(f => f.reason === 'unresolved-inputs'));
+  assert.ok(result.warnings.some(f => f.reason === 'unresolved-runner'));
+  assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
+  assert.ok(result.violations.some(f => f.reason === 'invalid'));
+  const unused = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    with: {runner: "\${{ vars.X }}"}\n`, readRemote: async () => ({ status: 'found', commit: sha, text: callee.replace('  independent: {runs-on: self-hosted}\n  bad: {}\n  dependent: {runs-on: "${{ inputs.runner }}"}', '  independent: {runs-on: ubuntu-latest}') }), requireShaPins: 'off' });
+  assert.equal(unused.violations.length, 0);
+  assert.ok(!unused.warnings.some(f => f.reason === 'unresolved-inputs'));
+});
+
+test('uncertain matrix exclusions retain definite rows and expansion limits cannot be excused', async () => {
+  const run = (matrix: string) => lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on: push\njobs:\n  call:\n    strategy:\n      matrix: ${matrix}\n    runs-on: \${{ matrix.runner }}\n`, allowUnresolved: ['main.yml:call'] });
+  const result = await run('{runner: [self-hosted, ubuntu-latest], flavor: [a, b], exclude: [{runner: ubuntu-latest, flavor: "${{ vars.SKIP }}"}]}');
+  assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
+  assert.ok(result.warnings.some(f => f.reason === 'unresolved-runner'));
+  const limited = await run(`{runner: [self-hosted], flavor: [${Array.from({ length: 257 }, (_, i) => i).join(', ')}]}`);
+  assert.ok(limited.violations.some(f => f.reason === 'invalid' && /limit/.test(f.message)));
+});
+
+test('malformed runs-on structures cannot be excused by expressions', async () => {
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => 'on: push\njobs:\n  call: {runs-on: {labels: [self-hosted, "${{ vars.X }}"], unexpected: true}}\n', allowUnresolved: ['main.yml:call'] });
+  assert.equal(result.violations[0]?.reason, 'invalid');
+});
+
+test('invalid repository segments and git refs never reach the reader', async () => {
+  for (const ref of ['acme/./.github/workflows/a.yml@main', 'acme/repo/.github/workflows/a.yml@topic/.hidden', 'acme/repo/.github/workflows/a.yml@topic.lock']) {
+    let calls = 0;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(ref), readRemote: async () => { calls++; return { status: 'unavailable' }; }, unavailable: 'warn', allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+    assert.equal(result.violations[0]?.reason, 'invalid', ref);
+    assert.equal(calls, 0);
+  }
+  let calls = 0;
+  const read = createGitHubReader({ fetch: async () => { calls++; return new Response(''); } });
+  for (const request of [{ owner: 'a', repo: '.', path: 'x', ref: 'main' }, { owner: 'a', repo: 'b', path: '../x', ref: 'main' }, { owner: 'a', repo: 'b', path: 'x', ref: 'topic.lock' }]) assert.equal((await read(request)).status, 'not-found');
+  assert.equal(calls, 0);
+});
+
+test('cycles use resolved identity and missing commits are unreadable', async () => {
+  const cyclic = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => ({ status: 'found', commit: sha, text: entry('./.github/workflows/a.yml').replace('on: push', 'on: workflow_call') }), requireShaPins: 'off' });
+  assert.ok(cyclic.violations.some(f => /cycle/.test(f.message)));
+  const missing = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => ({ status: 'found', commit: 'bad', text: reusable('ubuntu-latest') }), requireShaPins: 'off' });
+  assert.equal(missing.violations[0]?.reason, 'remote-unreadable');
+});
+
+test('pin scanning reports scalar, step, sequence, and job aliases at their occurrences', async () => {
+  const workflow = `on: push\njobs:\n  original: &job\n    runs-on: ubuntu-latest\n    steps: &steps\n      - &step\n        uses: &action actions/checkout@v4\n      - uses: *action\n      - *step\n  jobcopy: *job\n  seqcopy:\n    runs-on: ubuntu-latest\n    steps: *steps\n`;
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => workflow, requireShaPins: 'error' });
+  assert.deepEqual(result.violations.filter(f => f.reason === 'sha-pin').map(f => f.line), [7, 8, 9, 10, 13]);
+});
+
+test('reader tries tags before branches and skips resolution for commit refs', async () => {
+  const calls: string[] = [];
+  const reader = createGitHubReader({ fetch: async input => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('/commits/tags/')) return new Response(null, { status: 404 });
+    if (url.includes('/commits/heads/')) return new Response(sha);
+    return new Response('workflow');
+  } });
+  const request = { owner: 'a', repo: 'b', path: 'x', ref: 'main' };
+  assert.deepEqual(await reader(request), { status: 'found', text: 'workflow', commit: sha });
+  assert.match(calls[0]!, /commits\/tags\/main$/);
+  assert.match(calls[1]!, /commits\/heads\/main$/);
+  assert.match(calls[2]!, new RegExp(`contents/x\\?ref=${sha}$`));
+  calls.length = 0;
+  await reader({ ...request, ref: sha });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!, /contents\/x/);
 });
