@@ -154,7 +154,8 @@ to the workflow's triggers.
 
 ## 4. Make the check required
 
-1. Open a pull request with the workflow from step 3, from a branch in the same repo. Wait
+1. Open a pull request with the workflow from step 3, from a branch in the same repo. An empty
+   repo needs a first commit on its default branch before this. Wait
    until the check passes, then merge it. This shows you the check's exact name.
 2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch. Have it
    require a pull request and the status check `gate / gate`, or `runner-policy` if you used
@@ -271,9 +272,11 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    The Actions tab disappears, so use the GitHub CLI for the next step.
 3. Going public also publishes the logs and artifacts of past workflow runs, and lets
    workflows from outside pull requests read Actions caches.
-   - List the runs that have not finished, and cancel each with `gh run cancel <id>`. Repeat
-     until the list is empty, adding `--force` (in recent versions of the CLI) for a run that
-     does not stop:
+   - Run `export GH_REPO=OWNER/REPO` with this repo's name first, so that the commands below
+     cannot act on another repo.
+   - List the runs that have not finished, and cancel each with `gh run cancel <id>`. If one
+     does not stop, use `gh api -X POST 'repos/{owner}/{repo}/actions/runs/<id>/force-cancel'`.
+     Go on only when the list is empty:
 
      ```sh
      gh api --paginate 'repos/{owner}/{repo}/actions/runs?per_page=100' \
