@@ -76,7 +76,8 @@ jobs:
 
 The gate reads every workflow in the repo at the commit being tested, so it covers workflows
 other than this one. A reusable workflow is checked when a workflow that can run on its own
-calls it. One that is only called from other repos is checked there. Keep `timeout-minutes`
+calls it. If this repo publishes one that only other repos call, this check does not look at
+its runners, so add a small workflow here that calls it. Keep `timeout-minutes`
 under 60, because the runner host stops any job at about an hour.
 
 ### If the repo already has CI
@@ -146,8 +147,6 @@ Do not give the check's job `needs`, `if:` or `continue-on-error`, and do not re
 for another job. The first two can skip the job, which GitHub counts as passing, and the third
 hides a failure.
 
-If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
-
 ## 4. Make the check required
 
 1. Open a pull request with the workflow from step 3, from a branch in the same repo. Wait
@@ -196,7 +195,7 @@ there.
 | --- | --- |
 | GitHub-hosted runner in a private repo | Move the job to your own runner, as described [above](#if-the-repo-already-has-ci). Use `[self-hosted, pod-host]` for a Linux job. |
 | runner is unknown | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. |
-| runs-on is unresolved | The runner depends on something the check cannot read, such as a repository variable. Write the labels out, or add an exception. |
+| runs-on is unresolved | The runner depends on something the check cannot read, such as a repository variable. Write the labels out. If you cannot, see [Exceptions](#exceptions) for what that gives up. |
 | could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, see [below](#workflows-in-another-private-repo). |
 | could not be read (temporarily unavailable) | The read failed for now, for example because of an outage, a rate limit or a timeout. Wait, then run the job again. An exception does not cover this. |
 
@@ -220,6 +219,11 @@ exception takes effect only after it is merged. For a push or any other event, i
 the default branch. Merge the exception first. Then merge or rebase the base branch into
 the pull request that needs it, and wait for the new check. Re-running the old check is not
 enough. An exception never excuses a job that certainly uses the wrong runner.
+
+An excepted job is no longer protected: the check passes with a warning, whatever runner the
+job ends up with. If the runner comes from a repository variable, someone can set it to a
+GitHub-hosted label later and the check will still pass. Use an exception only when you know
+every value it can have and who can change it.
 
 ### Workflows in another private repo
 
