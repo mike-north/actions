@@ -2,7 +2,7 @@
 
 This guide makes a private repo run its CI on self-hosted runners, and adds a check that
 fails when a workflow could use a GitHub-hosted runner. In a private repo, those use up your
-account's included minutes and can cost money after that.
+account's included allowance and can cost money after that.
 
 The check reads the workflow files and blocks the merge. It does not stop other workflows
 from starting, and someone who can edit a workflow can also remove the check, so review
@@ -21,6 +21,10 @@ trust everyone who can open one. In Settings > Actions > General, leave
 **Run workflows from fork pull requests** off.
 
 ## 2. Add the gate
+
+This way works when the repo has the same owner as `mike-north/actions`, because GitHub lets
+a shared workflow use your self-hosted runners only then. For any other owner, use the
+separate job described under [If the repo already has CI](#if-the-repo-already-has-ci).
 
 Create `.github/workflows/ci.yml` from the example below, and replace four things:
 
@@ -57,7 +61,11 @@ at about an hour.
 
 ### If the repo already has CI
 
-Add a job of its own to a workflow that runs on every `pull_request`, without a `paths` or
+First change every existing job to `runs-on: [self-hosted, pod-host]`, including the jobs in
+any reusable workflow the repo calls. Until then those jobs keep using GitHub-hosted runners
+and the check fails.
+
+Then add a job of its own to a workflow that runs on every `pull_request`, without a `paths` or
 `branches` filter. It needs no checkout:
 
 ```yaml
@@ -85,8 +93,12 @@ job instead, require `runner-policy`. Turn on **Require branches to be up to dat
 merging**, so that an old result cannot outlive a policy change. Set the ruleset's
 enforcement to **Active**.
 
-To test it, open a pull request that sets a job to `runs-on: ubuntu-latest` and check that
-GitHub blocks the merge. Then close it.
+Test it with two pull requests from branches in the same repo:
+
+1. A harmless change. The required check should pass.
+2. A job set to `runs-on: ubuntu-latest`. The required check itself should fail with
+   "GitHub-hosted runner in a private repo", and the merge box should list it as required.
+   Close this one afterwards.
 
 Require the gate itself, not only the jobs that depend on it. When the gate fails, those
 jobs are skipped, and GitHub counts a skipped job as passing.
@@ -108,6 +120,10 @@ updates:
       interval: weekly
 ```
 
+GitHub treats workflow runs started by Dependabot like runs from a fork. With fork workflows
+off, as in step 1, the required check may not run on its pull requests. If that happens, make
+the same change on a branch of your own and open the pull request from there.
+
 ## 5. Set a spending limit
 
 Set an Actions budget in your GitHub billing settings that stops usage at its limit. A pull
@@ -122,7 +138,7 @@ and again on each push or re-run. The budget is what limits the cost of that.
 | runner is unknown | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. |
 | runs-on is unresolved | The runner depends on something the check cannot read, such as a repository variable. Write the labels out, or add an exception. |
 | could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, add an exception, or use the separate `runner-policy` job and give its step a `token`. That token replaces the default one, so it needs contents read on both this repo and the other one. The gate workflow has no token input. |
-| could not be read (temporarily unavailable) | The read failed for now, because of an outage or a rate limit. Wait, then run the job again. An exception does not cover this. |
+| could not be read (temporarily unavailable) | The read failed for now, for example because of an outage, a rate limit or a timeout. Wait, then run the job again. An exception does not cover this. |
 
 Warnings do not fail the check. The most common one is an action that is not pinned to a
 full commit SHA.
@@ -157,8 +173,9 @@ outside contributors could otherwise run code on your hosts. Do these in order:
 4. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
 5. Open a pull request that changes every `runs-on` to a GitHub-hosted label such as
-   `ubuntu-latest`. In the same pull request, replace any reusable workflow that lives in a
-   private repo, because a public repo cannot call it. If you use the gate workflow, pass it
+   `ubuntu-latest`. In the same pull request, replace any action or reusable workflow that
+   lives in a private repo, because a public repo cannot use it. Check the reusable workflows
+   you keep for the same thing. If you use the gate workflow, pass it
    the same label:
 
    ```yaml
