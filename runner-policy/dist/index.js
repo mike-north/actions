@@ -8248,8 +8248,8 @@ async function lint(options) {
           response = { status: "unavailable" };
         }
         if (response.status === "too-large") return { error: "Workflow exceeds size limit", line: 1, read: false, limit: true };
-        if (response.status !== "found") return { error: "Workflow could not be read", line: 1, read: true, unavailable: response.status === "unavailable" };
-        if (!isCommit(response.commit ?? "") || isCommit(remote.ref) && response.commit.toLowerCase() !== remote.ref.toLowerCase()) return { error: "Workflow commit is unreadable", line: 1, read: true };
+        if (response.status !== "found") return { error: "Workflow could not be read", line: 1, read: true, unavailable: response.status === "unavailable", rejected: response.status === "rejected" };
+        if (!isCommit(response.commit ?? "") || isCommit(remote.ref) && response.commit.toLowerCase() !== remote.ref.toLowerCase()) return { error: "Workflow commit is unreadable", line: 1, read: true, rejected: true };
         commit = response.commit.toLowerCase();
         text = response.text;
       } else {
@@ -8511,7 +8511,7 @@ async function lint(options) {
             const loaded = await load(displayFile, target);
             if ("error" in loaded) {
               if (loaded.read) {
-                if (target) problem(file, at, jobChain, `Reusable workflow ${uses} could not be read${loaded.unavailable ? " (temporarily unavailable)" : "; a token with contents read is needed if it is in a private repo"}`, void 0, "unknown", loaded.unavailable ? "remote-unavailable" : "remote-unreadable");
+                if (target) problem(file, at, jobChain, loaded.rejected ? `Reusable workflow ${uses} could not be read: unexpected redirect or commit in the answer` : `Reusable workflow ${uses} could not be read${loaded.unavailable ? " (temporarily unavailable)" : "; a token with contents read is needed if it is in a private repo"}`, void 0, "unknown", loaded.rejected ? "remote-rejected" : loaded.unavailable ? "remote-unavailable" : "remote-unreadable");
                 else problem(file, at, jobChain, `Reusable workflow ${uses} could not be read`);
               } else {
                 const saved = activeSource;
@@ -8837,7 +8837,7 @@ function createGitHubReader(options = {}) {
     url.pathname = `${prefix}${path}`;
     url.search = query;
     const suffix = path.replace(/^\/(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)/, "");
-    const invalidRedirect = { status: strict ? "unavailable" : "not-found" };
+    const invalidRedirect = { status: "rejected" };
     for (let redirects = 0; redirects < 2; redirects++) {
       if (url.origin !== base.origin) return invalidRedirect;
       const headers = { Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
@@ -8899,7 +8899,7 @@ function createGitHubReader(options = {}) {
         if (response.status === 429 || response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"))) return { status: "unavailable" };
         if (tagLookup && [404, 422].includes(response.status)) return { status: "try-heads" };
         const refused = strict ? response.status === 404 : [400, 401, 403, 404, 410, 422, 451].includes(response.status);
-        if (!response.ok && !refused || strict && response.ok) return { status: "unavailable" };
+        if (!response.ok && !refused || response.ok && !response.body || strict && response.ok) return { status: "unavailable" };
         if (!response.ok || !response.body) return { status: "not-found" };
         return { status: "too-large" };
       }
@@ -8967,7 +8967,7 @@ function createGitHubReader(options = {}) {
             const resolved = await pending;
             if (resolved.status !== "found") return resolved;
             commit = resolved.text.trim().toLowerCase();
-            if (!isCommit(commit)) return { status: "not-found" };
+            if (!isCommit(commit)) return { status: "rejected" };
           }
           const contentKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}/${request.path}@${commit}`;
           let pendingContent = contents.get(contentKey);
@@ -9094,15 +9094,17 @@ function workflowFiles(listing) {
 async function run(deps) {
   const token = (deps.env.INPUT_TOKEN ?? "").trim();
   const log = (line) => deps.log(redactToken(line, token));
+  let visibility;
+  let runtime;
   try {
     const inputs = readInputs(deps.env, deps.event);
     const github = createRepositoryAccess(inputs, token, deps.fetch);
-    const visibility = await resolveVisibility(inputs.event, github.getMetadata, { mode: inputs.mode });
+    visibility = await resolveVisibility(inputs.event, github.getMetadata, { mode: inputs.mode });
     deps.output("visibility", visibility.visibility);
     if (visibility.source === "mode") {
       log("::warning::Repository visibility could not be verified; using mode input.");
     }
-    const runtime = checkRuntime(inputs.environment, visibility.visibility);
+    runtime = checkRuntime(inputs.environment, visibility.visibility);
     if (!runtime.allowed) log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
     const config = await loadConfig(inputs, github, log);
     const entryFiles = await github.listWorkflows();
@@ -9124,6 +9126,9 @@ async function run(deps) {
   } catch (error) {
     if (error instanceof VisibilityContradiction) deps.output("visibility", error.visibility);
     const message = error instanceof Error ? error.message : "Unknown error";
+    if (visibility && runtime) {
+      deps.output("report", JSON.stringify({ ...visibility, runtime, violations: [], warnings: [], truncated: false, error: message }, (_, value) => typeof value === "string" ? redactToken(value, token) : value));
+    }
     log(`::error::${escapeCommand(redactToken(message, token))}`);
     return 1;
   }

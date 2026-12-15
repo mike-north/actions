@@ -36,7 +36,7 @@ The action accepts three optional inputs.
 - `require-sha-pins` accepts `off`, `warn`, or `error`. Leave it empty to use the configured policy. The input can only tighten that policy.
 - `token` defaults to `${{ github.token }}` and needs `contents: read`.
 
-Outputs are `visibility`, the lint violation count in `violations`, and a compact JSON `report` with the visibility source, runtime result, violations, and warnings. Large reports set `truncated` when findings are omitted. The gate workflow accepts `runner-labels`, `mode`, and `require-sha-pins`.
+Outputs are `visibility`, the lint violation count in `violations`, and a compact JSON `report` with the visibility source, runtime result, violations, and warnings. Large reports set `truncated` when findings are omitted; an early failure after visibility and runtime are known includes an `error` string in the report. The gate workflow accepts `runner-labels`, `mode`, and `require-sha-pins`.
 
 Policy exceptions are configured only in `.github/runner-policy.yml` at the pull request or merge group base commit, or on the repository’s default branch for other events. Changes to this file take effect after merging. The default branch is a trusted source, so anyone who can push directly to it can change the policy, and it should be protected. The keys are:
 

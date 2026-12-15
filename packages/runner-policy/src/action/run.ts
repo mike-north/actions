@@ -15,16 +15,18 @@ export interface Dependencies extends Sinks {
 export async function run(deps: Dependencies): Promise<number> {
   const token = (deps.env.INPUT_TOKEN ?? '').trim();
   const log = (line: string) => deps.log(redactToken(line, token));
+  let visibility: Awaited<ReturnType<typeof resolveVisibility>> | undefined;
+  let runtime: ReturnType<typeof checkRuntime> | undefined;
   try {
     const inputs = readInputs(deps.env, deps.event);
     const github = createRepositoryAccess(inputs, token, deps.fetch);
-    const visibility = await resolveVisibility(inputs.event, github.getMetadata, { mode: inputs.mode });
+    visibility = await resolveVisibility(inputs.event, github.getMetadata, { mode: inputs.mode });
     deps.output('visibility', visibility.visibility);
     if (visibility.source === 'mode') {
       log('::warning::Repository visibility could not be verified; using mode input.');
     }
 
-    const runtime = checkRuntime(inputs.environment, visibility.visibility);
+    runtime = checkRuntime(inputs.environment, visibility.visibility);
     if (!runtime.allowed) log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
 
     const config = await loadConfig(inputs, github, log);
@@ -48,6 +50,10 @@ export async function run(deps: Dependencies): Promise<number> {
   } catch (error) {
     if (error instanceof VisibilityContradiction) deps.output('visibility', error.visibility);
     const message = error instanceof Error ? error.message : 'Unknown error';
+    if (visibility && runtime) {
+      deps.output('report', JSON.stringify({ ...visibility, runtime, violations: [], warnings: [], truncated: false, error: message }, (_, value: unknown) =>
+        typeof value === 'string' ? redactToken(value, token) : value));
+    }
     log(`::error::${escapeCommand(redactToken(message, token))}`);
     return 1;
   }

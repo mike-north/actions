@@ -498,3 +498,35 @@ test('a runtime failure alone returns 1 and reports zero lint violations', async
   assert.equal(f.report.runtime.allowed, false);
   assert.match(f.summary, /denied/);
 });
+
+test('a rejected remote redirect fails despite an unresolved exception', async () => {
+  const f = fixture({
+    config: 'allow-unresolved: ["test.yml:build"]',
+    workflow: 'on: push\njobs:\n  build:\n    uses: external/repo/.github/workflows/remote.yml@' + base,
+    respond: url => url.pathname.includes('/external/repo/') ? new Response(null, { status: 302, headers: { location: 'https://other.example/steal' } }) : undefined,
+  });
+  assert.equal(await f.execute(), 1);
+  assert.equal(f.report.violations[0].reason, 'remote-rejected');
+  assert.match(f.report.violations[0].message, /unexpected redirect or commit/);
+});
+
+test('early failures publish a redacted report without a violation count', async () => {
+  for (const target of ['runner-policy.yml', 'workflows']) {
+    const f = fixture({ respond: url => url.pathname.endsWith('/' + target) ? new Response(null, { status: 503 }) : undefined });
+    assert.equal(await f.execute(), 1);
+    assert.equal(f.outputs.violations, undefined);
+    assert.equal(f.report.visibility, 'public');
+    assert.equal(f.report.source, 'event');
+    assert.equal(f.report.runtime.allowed, true);
+    assert.deepEqual(f.report.violations, []);
+    assert.deepEqual(f.report.warnings, []);
+    assert.equal(f.report.truncated, false);
+    assert.match(f.report.error, target === 'workflows' ? /Workflow directory/ : /runner-policy config/);
+  }
+  const f = fixture({ config: `bad-${token}: true` });
+  assert.equal(await f.execute(), 1);
+  assert.match(f.report.error, /\[redacted\]/);
+  const success = fixture();
+  assert.equal(await success.execute(), 0);
+  assert.equal('error' in success.report, false);
+});

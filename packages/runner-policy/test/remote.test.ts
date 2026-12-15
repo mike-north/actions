@@ -80,7 +80,7 @@ test('reader resolves refs, permits only verified redirects, and classifies resp
   for (const location of ['http://127.0.0.1:8080/file', `https://api.github.com/repositories/123/contents/other?ref=${sha}`, `https://api.github.com/repositories/123/contents/x?ref=other`]) {
     let count = 0;
     const read = createGitHubReader({ fetch: async () => { count++; return new Response(null, { status: 302, headers: { location } }); } });
-    assert.equal((await read({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'not-found');
+    assert.equal((await read({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'rejected');
     assert.equal(count, 1);
   }
   for (const [status, headers, expected] of [[404, {}, 'not-found'], [403, {}, 'not-found'], [403, { 'x-ratelimit-remaining': '0' }, 'unavailable'], [429, {}, 'unavailable'], [500, {}, 'unavailable']] as const) {
@@ -188,7 +188,7 @@ test('reader rejects a second rename redirect', async () => {
     const url = new URL(String(input));
     return new Response('discard', { status: 301, headers: { location: url.href.replace(calls === 1 ? '/repos/a/b/' : '/repositories/123/', calls === 1 ? '/repositories/123/' : '/repositories/456/') } });
   } });
-  assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'not-found');
+  assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'rejected');
   assert.equal(calls, 2);
 });
 
@@ -285,7 +285,7 @@ test('cycles use resolved identity and missing commits are unreadable', async ()
   const cyclic = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => ({ status: 'found', commit: sha, text: entry('./.github/workflows/a.yml').replace('on: push', 'on: workflow_call') }), requireShaPins: 'off' });
   assert.ok(cyclic.violations.some(f => /cycle/.test(f.message)));
   const missing = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => ({ status: 'found', commit: 'bad', text: reusable('ubuntu-latest') }), requireShaPins: 'off' });
-  assert.equal(missing.violations[0]?.reason, 'remote-unreadable');
+  assert.equal(missing.violations[0]?.reason, 'remote-rejected');
 });
 
 test('pin scanning reports scalar, step, sequence, and job aliases at their occurrences', async () => {
@@ -356,7 +356,7 @@ test('SHA pins reject substituted commits before parsing or visiting children', 
     calls++;
     return { status: 'found', commit: 'b'.repeat(40), text: entry('./.github/workflows/b.yml').replace('on: push', 'on: workflow_call') };
   }, unavailable: 'warn' });
-  assert.equal(result.violations[0]?.reason, 'remote-unreadable');
+  assert.equal(result.violations[0]?.reason, 'remote-rejected');
   assert.equal(calls, 1);
 });
 
@@ -368,7 +368,7 @@ test('permanent HTTP errors and malformed redirects remain violations in warning
       return new Response(null, { status, headers: status === 302 ? { location: 'http://[' } : {} });
     } });
     const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(`Acme/Repo/.github/workflows/a.yml@${sha}`), readRemote: reader, unavailable: 'warn' });
-    assert.equal(result.violations[0]?.reason, 'remote-unreadable', String(status));
+    assert.equal(result.violations[0]?.reason, status === 302 ? 'remote-rejected' : 'remote-unreadable', String(status));
     assert.equal(calls, 1);
   }
 });
@@ -529,8 +529,8 @@ test('repository identity stays pinned across redirects and requests in a run', 
     if (url.pathname.includes('/contents/')) return new Response(null, { status: 301, headers: { location: url.href.replace('/repositories/123/', '/repositories/456/') } });
     return new Response(sha);
   } }).forRun!();
-  assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: 'main' })).status, 'not-found');
-  assert.equal((await reader({ owner: 'A', repo: 'B', path: 'y', ref: sha })).status, 'not-found');
+  assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: 'main' })).status, 'rejected');
+  assert.equal((await reader({ owner: 'A', repo: 'B', path: 'y', ref: sha })).status, 'rejected');
   assert.ok(!calls.some(path => path.includes('/repositories/456/')));
   assert.ok(calls.includes('/repositories/123/contents/y'));
 });
@@ -586,4 +586,27 @@ test('queued requests get their full timeout after acquiring a slot', async () =
   assert.deepEqual(results.slice(0, 4).map(result => result.status), Array(4).fill('unavailable'));
   assert.equal(results[4]?.status, 'found');
   assert.equal(started, 5);
+});
+
+test('rejected redirects remain violations with exception and unavailable warning', async () => {
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => ({ status: 'rejected' }), unavailable: 'warn', allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+  assert.equal(result.violations[0]?.reason, 'remote-rejected');
+  assert.match(result.violations[0]!.message, /unexpected redirect or commit/);
+});
+
+test('redirect rejection propagates through tag and branch resolution and strict requests', async () => {
+  for (const branch of [false, true]) {
+    let calls = 0;
+    const reader = createGitHubReader({ fetch: async () => {
+      calls++;
+      if (branch && calls === 1) return new Response(null, { status: 404 });
+      return new Response(null, { status: 302, headers: { location: 'https://other.example/path' } });
+    } });
+    assert.equal((await reader({ owner: 'a', repo: 'b', path: 'x', ref: 'main' })).status, 'rejected');
+    assert.equal(calls, branch ? 2 : 1);
+  }
+  const reader = createGitHubReader({ fetch: async () => new Response(null, { status: 302 }) });
+  assert.equal((await reader.request('/repos/a/b')).status, 'rejected');
+  const empty = createGitHubReader({ fetch: async () => new Response(null, { status: 200 }) });
+  assert.equal((await empty({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, 'unavailable');
 });
