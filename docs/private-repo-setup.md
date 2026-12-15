@@ -7,9 +7,9 @@ account's included allowance and can cost money after that.
 The check reads the workflow files and blocks merges into the branches you require it on. It
 does not stop other workflows from starting, and someone who can edit a workflow can also
 remove the check, so review changes under `.github/` before you merge them. Write runner
-labels out in the workflow. If a manual run takes its runner from a free-text input, the check
-sees only the input's default value, so use a `choice` input whose options are all self-hosted
-instead.
+labels out in the workflow. For a manual run that picks its runner, use a `choice` input whose
+options are all self-hosted, and read it as `${{ inputs.runner }}`. With a free-text input the
+check sees only the default value.
 
 ## 1. Set a spending limit
 
@@ -89,7 +89,9 @@ ones:
 - A job that calls a reusable workflow with `uses:`: it cannot have `runs-on`. Set the
   workflow's runner input if it has one. Otherwise change the called workflow and update the
   SHA you call it by, or stop using it. A reusable workflow can use your runners only if it
-  has the same owner as this repo, so copy in the jobs of any that does not.
+  has the same owner as this repo, so copy in the jobs of any that does not. Call one in
+  another repo by its full commit SHA, not a tag or branch, because its runner could otherwise
+  change without a pull request here.
 
 Then add the `gate` job to your workflow, or use the separate check. If the workflow sets
 `permissions`, make sure the `gate` job gets `contents: read`:
@@ -242,7 +244,7 @@ The rule reverses for public repos: every job must use a GitHub-hosted runner, b
 outside contributors could otherwise run code on your hosts. Do these in order:
 
 1. While the repo is still private, merge a pull request that removes every
-   `pull_request_target` trigger. If it is a workflow's only trigger, delete the workflow or
+   `pull_request_target` trigger. Do the same on every other branch you keep. If it is a workflow's only trigger, delete the workflow or
    give it another trigger. Where Actions settings allow that event, outside pull requests
    can start those workflows without your approval.
 2. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
