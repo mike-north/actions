@@ -35,9 +35,11 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
   let expansionWork = 0;
   let exceeded = false;
   function enumerate(index: number, item: Record<string, unknown>) {
+    charge(1);
     if (exceeded || ++expansionWork > 10000) { exceeded = true; return; }
     if (index === axisEntries.length) {
       for (const entry of excluded) {
+        charge(1);
         if (++expansionWork > 10000) { exceeded = true; return; }
         if (Object.entries(entry).every(([k, v]) => Object.hasOwn(item, k) && equal(item[k], v))) return;
       }
@@ -57,6 +59,7 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
   for (const addition of included) {
     let matched = false;
     for (const [i, original] of originals.entries()) {
+      charge(1);
       if (++expansionWork > 10000) return [unresolved];
       if (Object.entries(addition).every(([k, v]) => !Object.hasOwn(original, k) || equal(original[k], v))) {
         combinations[i] = { ...combinations[i], ...addition }; matched = true;

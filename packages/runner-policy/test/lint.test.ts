@@ -341,3 +341,65 @@ test('directory loader rejects FIFOs without blocking', async t => {
     assert.match(result.violations[0]!.message, /read/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('expression defaults are evaluated and caller inputs take precedence', async () => {
+  const callee = '.github/workflows/reuse.yml';
+  for (const [provided, fallback, expected] of [
+    ['', "${{ '' }}", 'self-hosted'],
+    ['', '${{ vars.unknown }}', 'unknown'],
+    ['    with: {FLAG: yes-value}\n', '${{ vars.unknown }}', 'allowed'],
+  ]) {
+    const files: Record<string, string> = {
+      [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n${provided}`,
+      [callee]: `on:\n  workflow_call:\n    inputs:\n      flag: {type: string, default: "${fallback}"}\njobs:\n  unit:\n    runs-on: \${{ inputs.flag && 'ubuntu-latest' || 'self-hosted' }}\n`,
+    };
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+    if (expected === 'allowed') assert.equal(result.violations.length, 0);
+    else assert.deepEqual(result.violations.map(v => [v.file, v.line, v.chain, v.class]), [[callee, 7, ['job "call"', './.github/workflows/reuse.yml', 'job "unit"'], expected]]);
+  }
+  const dispatch = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      flag: {type: string, default: "\${{ '' }}"}\njobs:\n  unit:\n    runs-on: \${{ inputs.flag && 'ubuntu-latest' || 'self-hosted' }}\n`);
+  assert.equal(dispatch.violations[0]?.class, 'self-hosted');
+});
+
+test('expanded and passed strings are bounded before concatenation and JSON parsing', async () => {
+  const files: Record<string, string> = { [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/r1.yml\n    with: {payload: '${'a'.repeat(4096)}'}\n` };
+  for (let i = 1; i <= 8; i++) files[`.github/workflows/r${i}.yml`] = `on: workflow_call\njobs:\n  call:\n    uses: ./.github/workflows/r${i + 1}.yml\n    with: {payload: '${'${{ inputs.payload }}'.repeat(8)}'}\n`;
+  files['.github/workflows/r9.yml'] = `on: workflow_call\njobs:\n  unit:\n    runs-on: \${{ inputs.payload || 'ubuntu-latest' }}\n`;
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+  assert.ok(result.violations.length > 0);
+  assert.equal(expression('fromJSON(inputs.data)', { inputs: { data: `"${'a'.repeat(65536)}"` }, matrix: {} }), unresolved);
+  const oversized = await lintText(`on: push\njobs:\n  unit:\n    strategy:\n      matrix:\n        runner: ['${'a'.repeat(65537)}']\n    runs-on: \${{ matrix.runner || 'ubuntu-latest' }}\n`);
+  assert.equal(oversized.violations[0]?.class, 'unknown');
+  const jobs = Array.from({ length: 20 }, (_, i) => `  j${i}:\n    runs-on: \${{ fromJSON(inputs.data) && 'ubuntu-latest' }}`).join('\n');
+  const repeated = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      data: {type: string, default: '"${'a'.repeat(60000)}"'}\njobs:\n${jobs}\n`);
+  assert.ok(repeated.violations.some(v => /evaluation limit/.test(v.message)));
+});
+
+test('job instance cap reports the field and caller chain', async () => {
+  const callee = '.github/workflows/reuse.yml';
+  const inputs = Array.from({ length: 8 }, (_, i) => `      f${i}: {type: boolean}`).join('\n');
+  const jobs = Array.from({ length: 40 }, (_, i) => `  j${i}:\n    runs-on: ubuntu-latest`).join('\n');
+  const files: Record<string, string> = {
+    [main]: `on:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n`,
+    [callee]: `on: workflow_call\njobs:\n${jobs}\n`,
+  };
+  // Each context adds the caller plus 40 callee jobs: the 10,001st is j36.
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => files[path] });
+  assert.deepEqual(locations(result.violations), [{ file: callee, line: 76, chain: ['job "call"', './.github/workflows/reuse.yml', 'job "j36"'] }]);
+});
+
+test('exact decimal literals include truthy fractions and zero', async () => {
+  for (const literal of ['0.5', '.5', '0.0', '-0.00']) {
+    const result = await lintText(`on: push\njobs:\n  unit:\n    runs-on: \${{ ${literal} && 'ubuntu-latest' || 'self-hosted' }}\n`);
+    assert.equal(result.violations.length, literal.includes('5') ? 0 : 1, literal);
+  }
+  assert.equal(expression('0.1', { inputs: {}, matrix: {} }), unresolved);
+});
+
+test('deep expressions, JSON and YAML fail closed', async () => {
+  const scope = { inputs: {}, matrix: {} };
+  assert.equal(expression(`${'('.repeat(150)}true${')'.repeat(150)}`, scope), unresolved);
+  assert.equal(expression(`fromJSON('${'['.repeat(150)}0${']'.repeat(150)}')`, scope), unresolved);
+  const result = await lintText(`on: push\njobs:\n  unit:\n    runs-on: ${'['.repeat(150)}ubuntu-latest${']'.repeat(150)}\n`);
+  assert.ok(result.violations.length);
+});

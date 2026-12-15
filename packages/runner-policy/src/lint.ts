@@ -17,7 +17,8 @@ type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
 type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean };
 
 // Reject YAML constructs and scalars whose meaning differs between YAML readers.
-function ambiguousYaml(node: unknown, key = false): boolean {
+function ambiguousYaml(node: unknown, key = false, depth = 0): boolean {
+  if (depth > 100) return true;
   if (!node || typeof node !== 'object') return false;
   if (isAlias(node) || 'anchor' in node && !!node.anchor) return true;
   if (isMap(node)) {
@@ -27,9 +28,9 @@ function ambiguousYaml(node: unknown, key = false): boolean {
       const name = pair.key.value.toLowerCase();
       if (name === '<<' || keys.has(name)) return true;
       keys.add(name);
-      if (ambiguousYaml(pair.key, true) || ambiguousYaml(pair.value)) return true;
+      if (ambiguousYaml(pair.key, true, depth + 1) || ambiguousYaml(pair.value, false, depth + 1)) return true;
     }
-  } else if (isSeq(node)) return node.items.some(item => ambiguousYaml(item));
+  } else if (isSeq(node)) return node.items.some(item => ambiguousYaml(item, false, depth + 1));
   else if (isScalar(node)) {
     if (typeof node.value === 'number' && (!Number.isSafeInteger(node.value) || !/^[-+]?(?:0|[1-9][0-9]*)$/.test(node.source ?? ''))) return true;
     if (!key && node.type === 'PLAIN' && typeof node.value === 'string' && /^(?:y|n|yes|no|on|off|[-+]?0[0-9_]+|[-+]?\d[\d_]*:[\d_:]+|\d{4}-\d\d-\d\d(?:[Tt ].*)?)$/i.test(node.value)) return true;
@@ -59,6 +60,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       let text: string | undefined;
       try { text = await options.readFile(file); } catch { return { error: 'Workflow could not be read', line: 1, read: true }; }
       if (text === undefined) return { error: 'Workflow could not be read', line: 1, read: true };
+      if (text.length > 2000000) return { error: 'Workflow exceeds size limit', line: 1, read: false };
       const counter = new LineCounter();
       try {
         const doc = parseDocument(text, { lineCounter: counter, uniqueKeys: true });
@@ -99,7 +101,8 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (!record(definitions)) return {};
     return Object.fromEntries(Object.entries(definitions).map(([key, raw]) => {
       const def = record(raw) ? raw : {};
-      return [key, Object.hasOwn(def, 'default') ? def.default : def.type === 'boolean' ? false : def.type === 'number' ? 0 : ''];
+      const value = Object.hasOwn(def, 'default') ? def.default : def.type === 'boolean' ? false : def.type === 'number' ? 0 : '';
+      return [key, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge)];
     }));
   }
   function contexts(on: unknown, events: string[]): (Record<string, unknown> | typeof unresolved)[] {
@@ -110,7 +113,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       let variants: Record<string, unknown>[] = [{}];
       for (const [key, raw] of Object.entries(defs)) {
         const def = record(raw) ? raw : {};
-        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options : [defaults({ [key]: def })[key]];
+        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge)) : [defaults({ [key]: def })[key]];
         if (variants.length * values.length > 256) return [unresolved];
         variants = variants.flatMap(v => values.map(value => ({ ...v, [key]: value })));
         if (variants.length > 256) return [unresolved];
@@ -142,7 +145,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       try {
       for (const matrix of matrices(strategy.matrix, inputs, charge)) {
         if (++work > 10000) {
-          if (!capped) { problem(file, line, jobChain, 'Workflow evaluation limit exceeded'); capped = true; }
+          if (!capped) { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded'); capped = true; }
           return;
         }
         const scope = { inputs, matrix };
@@ -180,7 +183,9 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const call = record(callee.data.on) && record(callee.data.on.workflow_call) ? callee.data.on.workflow_call : {};
         const provided = raw.with === undefined ? {} : resolve(raw.with, scope, false, charge);
         if (!record(provided)) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
-        await visit(path, callee, { ...defaults(call.inputs), ...provided }, [...jobChain, uses], [...stack, path]);
+        const supplied = new Set(Object.keys(provided).map(key => key.toLowerCase()));
+        const definitions = record(call.inputs) ? Object.fromEntries(Object.entries(call.inputs).filter(([key]) => !supplied.has(key.toLowerCase()))) : {};
+        await visit(path, callee, { ...defaults(definitions), ...provided }, [...jobChain, uses], [...stack, path]);
       }
       } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }
     }
@@ -193,7 +198,9 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (!events) { problem(file, 1, [], 'Workflow has missing or invalid on'); continue; }
     // Validate jobs even for uncalled reusable workflows.
     if (!record(workflow.data.jobs) || !Object.keys(workflow.data.jobs).length) { problem(file, 1, [], 'Workflow has missing or empty jobs'); continue; }
-    const variants = contexts(workflow.data.on, events);
+    let variants: (Record<string, unknown> | typeof unresolved)[];
+    try { variants = contexts(workflow.data.on, events); }
+    catch { problem(file, 1, [], 'Workflow evaluation limit exceeded or invalid data'); continue; }
     if (!variants.length) {
       for (const [id, raw] of Object.entries(workflow.data.jobs)) {
         validJob(file, workflow, id, raw, [`job "${id}"`]);
