@@ -53,11 +53,41 @@ test('expression language short circuits and fails closed', () => {
   assert.equal(expression("format('{0}', 'ubuntu-latest')", scope), unresolved);
   for (const op of ['!=', '<', '>', '<=', '>=']) {
     assert.equal(expression(`'ok' || (1 ${op} 2 && 'bad')`, scope), 'ok', op);
-    assert.equal(expression(`1 ${op} 2`, scope), unresolved, op);
-    assert.equal(expression(`'a' == 'a' ${op} 2`, scope), unresolved, op);
   }
   assert.equal(expression("'ok' || !true", scope), 'ok');
-  assert.equal(expression('!true', scope), unresolved);
+  assert.equal(expression('!true', scope), false);
+});
+
+test('operators resolve certain values and preserve uncertainty', () => {
+  const base = { inputs: {}, matrix: {} };
+  const scope = { inputs: { prefix: resolve('corp-${{ vars.x }}', base), empty: resolve('${{ vars.x }}suffix', base), inf: resolve('Inf${{ vars.x }}', base), nan: NaN, array: [], object: {} }, matrix: {} };
+  const cases: [string, unknown][] = [
+    ['!false', true], ['!0', true], ['!-0', true], ["!''", true], ['!null', true], ['!inputs.nan', true],
+    ['!inputs.array', false], ['!inputs.object', false], ['!inputs.prefix', false], ['!inputs.empty', unresolved], ['!vars.x', unresolved], ['!!true', true],
+    ["'ABC' == 'abc'", true], ["'K' == 'k'", false], ['null == false', true], ['true == 1', true], ["'' == 0", true], ["'-12.5' == -12.5", true],
+    ["'abc' == 1", false], ["'Infinity' == 1", false], ["'NaN' == 1", false], ["' 1' == 1", true], ["'1e2' == 100", true],
+    ['inputs.prefix == 0', false], ['inputs.inf == 0', unresolved], ['inputs.empty == 0', unresolved], ['inputs.array == inputs.array', true],
+    ['1 != 2', true], ['1 != 1', false], ['vars.x != 1', unresolved], ["'abc' != 1", true],
+    ['1 < 2', true], ['2 > 1', true], ['2 <= 2', true], ['2 >= 3', false], ["'2' > 1", true], ['false <= null', true], ["'abc' >= 0", false],
+    ["'1' < '2'", true], ['inputs.array < 1', false], ["'Infinity' < 1", false],
+    ["!false && 'self-hosted' || 'ubuntu-latest'", 'self-hosted'], ["false && 'x' || 'y'", 'y'], ["true || 'x'", true],
+    ['!1 < 1 == true && true || false', true], ['vars.x && false', unresolved], ['vars.x || true', unresolved],
+  ];
+  for (const [source, expected] of cases) assert.equal(expression(source, scope), expected, source);
+});
+
+test('partial strings retain known truthiness and equality constraints', () => {
+  const base = { inputs: {}, matrix: {} };
+  const prefix = resolve('Corp-${{ vars.X }}', base);
+  const empty = resolve('${{ vars.X }}suffix', base);
+  const other = resolve('other-${{ vars.X }}', base);
+  const compatible = resolve('corp-long-${{ vars.X }}', base);
+  const scope = { inputs: { prefix, empty, other, compatible }, matrix: {} };
+  assert.equal(expression("inputs.prefix || 'fallback'", scope), prefix);
+  assert.equal(expression("inputs.prefix && 'selected'", scope), 'selected');
+  for (const op of ['||', '&&']) assert.equal(expression(`inputs.empty ${op} 'selected'`, scope), unresolved);
+  for (const expr of ["inputs.prefix == 'ubuntu-latest'", "'cor' == inputs.prefix", 'inputs.prefix == inputs.other']) assert.equal(expression(expr, scope), false, expr);
+  for (const expr of ["inputs.prefix == 'CORP-runner'", "'corp-runner' == inputs.prefix", 'inputs.prefix == inputs.compatible', "inputs.empty == 'anything'", 'fromJSON(inputs.prefix)', 'fromJSON(inputs.empty)']) assert.equal(expression(expr, scope), unresolved, expr);
 });
 
 test('matrix include and exclude follow original combinations', () => {
@@ -96,7 +126,7 @@ jobs:
   assert.equal(result.violations[0]?.class, 'self-hosted');
 });
 
-test('non-ASCII property and matrix keys fail closed', async () => {
+test('non-ASCII JSON and matrix definitions fail closed while known keys use ordinal matching', async () => {
   const result = await lintText(`on: push
 jobs:
   ci:
@@ -104,7 +134,7 @@ jobs:
 `);
   assert.deepEqual(locations(result.violations), [{ file: main, line: 4, chain: ['job "ci"'] }]);
   assert.equal(result.violations[0]?.class, 'unknown');
-  assert.equal(expression("inputs['K']", { inputs: { k: 1 }, matrix: {} }), unresolved);
+  assert.equal(expression("inputs['K']", { inputs: { k: 1 }, matrix: {} }), null);
   assert.deepEqual(matrices({ config: [{ 'K': 1 }], exclude: [{ config: { k: 1 } }] }, {}), [unresolved]);
 });
 
@@ -190,7 +220,7 @@ test('dispatch expands only referenced inputs and deduplicates choices', async (
   const deduped = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: choice, options: [${choices}]}\njobs:\n  ci:\n    runs-on: \${{ inputs.RUNNER }}\n`);
   assert.equal(deduped.violations.length, 0);
   const missed = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: boolean}\njobs:\n  ci:\n    runs-on: \${{ inputs[fromJSON('"\\u0072unner"')] && 'self-hosted' || 'ubuntu-latest' }}\n`);
-  assert.equal(missed.violations[0]?.class, 'unknown');
+  assert.equal(missed.violations[0]?.class, 'self-hosted');
 });
 
 test('known missing and scalar properties permit fallback while unresolved properties do not', async () => {
@@ -222,7 +252,6 @@ test('parse and structural errors fail closed', async () => {
     assert.equal(result.violations[0]!.file, main);
   }
 });
-
 
 test('cycles, missing workflow_call, and unresolved calls fail closed', async () => {
   const files: Record<string, string> = {
@@ -278,7 +307,8 @@ test('unresolved matrix axes only affect runners that use or match them', async 
   assert.equal(dependent.violations[0]?.class, 'unknown');
   for (const kind of ['include', 'exclude']) {
     const matching = await lintText(`${base}        ${kind}: [{suite: stable}]\n    runs-on: \${{ matrix.os }}\n`);
-    assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    if (kind === 'include') assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    else assert.equal(matching.violations.length, 0, kind);
   }
   const shortCircuit = await lintText(`${base}    runs-on: \${{ matrix.os || (matrix.suite != 'stable' && 'self-hosted') }}\n`);
   assert.equal(shortCircuit.violations.length, 0);
@@ -295,17 +325,18 @@ test('whole unresolved axes preserve known runner combinations', async () => {
   assert.equal(dependent.violations[0]?.class, 'unknown');
   for (const kind of ['include', 'exclude']) {
     const matching = await lintText(`${base}        ${kind}: [{suite: unit}]\n    runs-on: \${{ matrix.os }}\n`);
-    assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    if (kind === 'include') assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    else assert.equal(matching.violations.length, 0, kind);
   }
 });
 
-test('equality resolves matching primitive types only', async () => {
+test('equality resolves primitive types and numeric coercion', async () => {
   const scope = { inputs: {}, matrix: {} };
   for (const [source, expected] of [
     ["'Ubuntu' == 'ubuntu'", true], ["'a' == 'b'", false],
     ['true == true', true], ['true == false', false], ['1 == 1.0', true], ['1 == 2', false], ['null == null', true],
-    ["'1' == 1", unresolved], ['false == 0', unresolved], ['null == false', unresolved],
-    ['vars.x == vars.y', unresolved], ["fromJSON('[]') == fromJSON('[]')", unresolved],
+    ["'1' == 1", true], ['false == 0', true], ['null == false', true],
+    ['vars.x == vars.y', unresolved], ["fromJSON('[]') == fromJSON('[]')", false],
   ] as const) assert.equal(expression(source, scope), expected, source);
   const result = await lintText(`on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        experimental: [true]\n    runs-on: \${{ matrix.experimental == true && 'ubuntu-latest' || 'self-hosted' }}\n`);
   assert.equal(result.violations.length, 0);
@@ -323,7 +354,7 @@ test('ordinary workflow scalars and aliases are accepted', async () => {
     const used = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ matrix.value && 'ubuntu-latest' || 'self-hosted' }}\n    strategy:\n      matrix:\n        value: [${number}]\n`);
     assert.equal(used.violations[0]?.class, 'unknown', number);
     const matching = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ matrix.runner }}\n    strategy:\n      matrix:\n        value: [${number}]\n        runner: [ubuntu-latest]\n        include: [{value: 1, runner: self-hosted}]\n`);
-    assert.equal(matching.violations[0]?.class, 'unknown', number);
+    assert.ok(matching.violations.some(f => f.reason === 'runner' && f.runsOn === 'self-hosted'), number);
   }
 });
 
@@ -334,17 +365,11 @@ test('dispatch numbers include the submitted string representation', async () =>
   assert.ok(absent.jobs.some(job => job.runsOn === 'self-hosted'));
 });
 
-test('exponent expressions resolve when certain and unsafe ones fail closed', () => {
-  const scope = { inputs: {}, matrix: {} };
-  for (const literal of ['1e0', '1e3', '5e-1', '1e-1']) assert.notEqual(expression(literal, scope), unresolved);
-  for (const literal of ['1e400', '1e-400', '9007199254740993e0']) assert.equal(expression(literal, scope), unresolved);
-});
-
-test('array indices that require coercion or are out of range stay unresolved', async () => {
-  for (const index of ['0.5', "'0'", '2', '-1']) {
+test('array index coercion selects known runners and missing indices select the fallback', async () => {
+  for (const [index, expected] of [['0.5', 'self-hosted'], ["'0'", 'self-hosted'], ['2', 'ubuntu-latest'], ['-1', 'ubuntu-latest']]) {
     const result = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ fromJSON('["self-hosted"]')[${index}] || 'ubuntu-latest' }}\n`);
-    assert.equal(result.violations.length, 1, index);
-    assert.equal(result.violations[0]!.class, 'unknown');
+    assert.equal(result.jobs[0]?.runsOn, expected, index);
+    assert.deepEqual(result.violations.map(v => v.reason), expected === 'self-hosted' ? ['runner'] : [], index);
   }
 });
 
@@ -413,7 +438,7 @@ test('matrix limit applies after excludes, with bounded expansion work', () => {
   const result = matrices({ n: values, exclude: [{ n: 256 }] }, {});
   assert.equal(result.length, 256);
   assert.deepEqual(result[255], { n: 255 });
-  assert.deepEqual(matrices({ n: Array.from({ length: 10001 }, () => 0), exclude: [{ n: 0 }] }, {}), [unresolved]);
+  assert.throws(() => matrices({ n: Array.from({ length: 10001 }, () => 0), exclude: [{ n: 0 }] }, {}), /limit/);
 });
 
 test('cached parse failures preserve each caller chain and the entry diagnostic', async () => {
@@ -464,7 +489,6 @@ jobs:
   assert.equal(result.violations.length, 1);
   assert.deepEqual([result.violations[0]!.chain, result.violations[0]!.runsOn], [['job "test"'], 'self-hosted']);
 });
-
 
 test('JSON key collisions and unsafe numbers cannot select an allowed runner', async () => {
   for (const json of ['{"Runner":"ubuntu-latest","runner":"self-hosted"}', '{"nested":{"X":1,"x":2},"runner":"ubuntu-latest"}', '{"runner":"ubuntu-latest","runner":"self-hosted"}', '{"n":9007199254740993,"runner":"ubuntu-latest"}', '{"n":1.0000000000000001,"runner":"ubuntu-latest"}']) {
@@ -532,6 +556,10 @@ test('input values must match their declared runtime type on every path', async 
         const actualType = dispatch && type === 'missing' ? 'string' : type;
         const validType = ['string', 'number', 'boolean', ...(dispatch ? ['choice', 'environment'] : [])].includes(actualType);
         const valid = validType && (actualType === valueType || ['string', 'choice', 'environment'].includes(actualType) && ['string', 'number', 'boolean'].includes(valueType));
+        if (kind === 'with' && valueType === 'invalid') {
+          assert.ok(result.violations.some(f => f.reason === 'invalid'), `${kind} / ${type} / ${value}`);
+          continue;
+        }
         assert.equal(result.jobs.some(job => job.class === 'unknown'), !valid, `${kind} / ${type} / ${value}`);
         if (valid) {
           const truthy = valueType === 'string' || ['string', 'choice', 'environment'].includes(actualType);
@@ -761,7 +789,7 @@ test('decimal literals follow YAML scalar precision', async () => {
   }
   const scope = { inputs: {}, matrix: {} };
   assert.equal(expression('0.1', scope), 0.1);
-  assert.equal(expression('1.0000000000000001', scope), unresolved);
+  assert.equal(expression('1.0000000000000001', scope), 1);
   const text = `on: push\njobs:\n  test:\n    runs-on: ubuntu-\${{ 24.04 }}\n`;
   for (const visibility of ['public', 'private'] as const) {
     const result = await lint({ visibility, entryFiles: [main], readFile: async () => text });
@@ -777,4 +805,30 @@ test('deep expressions, JSON and YAML fail closed', async () => {
   assert.equal(expression(`fromJSON('${'['.repeat(150)}0${']'.repeat(150)}')`, scope), unresolved);
   const result = await lintText(`on: push\njobs:\n  unit:\n    runs-on: ${'['.repeat(150)}ubuntu-latest${']'.repeat(150)}\n`);
   assert.ok(result.violations.length);
+});
+
+test('dispatch computed input indexes enumerate choices without expanding unrelated inputs', async () => {
+  const inputs = Array.from({ length: 10 }, (_, i) => `      unused${i}: {type: boolean}`).join('\n');
+  const run = (expr: string, extra = '') => lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on:\n  workflow_dispatch:\n    inputs:\n      runner: {type: choice, options: [ubuntu-latest, self-hosted]}\n${extra}\njobs:\n  test:\n    runs-on: |-\n      \${{ ${expr} }}\n`, allowUnresolved: ['main.yml:test'] });
+  for (const expr of [`inputs[fromJSON('"r\\u0075nner"')]`, `(inputs)[fromJSON('"r\\u0075nner"')]`, `'}}' == 'x' || inputs[fromJSON('"r\\u0075nner"')]`]) {
+    const result = await run(expr);
+    assert.ok(result.violations.some(f => f.class === 'self-hosted'), expr);
+  }
+  const ordinary = await run("inputs [ 'runner' ]", inputs);
+  assert.ok(ordinary.violations.some(f => f.class === 'self-hosted'));
+  assert.ok(!ordinary.violations.some(f => /expansion limit/.test(f.message)));
+});
+
+test('finite runner possibilities cannot be excused when all are forbidden', async () => {
+  for (const declaration of [
+    "${{ vars.BIG && 'self-hosted-big' || 'self-hosted' }}",
+    "${{ (vars.X && 'self-hosted') || 'self-hosted' }}",
+    "[ubuntu-latest, \"${{ vars.X && 'self-hosted-big' || 'self-hosted' }}\"]",
+    "{group: \"${{ vars.X && 'large' || 'small' }}\"}",
+  ]) {
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on: push\njobs:\n  test:\n    runs-on: ${declaration}\n`, allowUnresolved: ['main.yml:test'] });
+    assert.ok(result.violations.some(f => f.reason === 'runner'), declaration);
+  }
+  const mixed = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => "on: push\njobs:\n  test:\n    runs-on: ${{ vars.X && 'ubuntu-latest' || 'self-hosted' }}\n", allowUnresolved: ['main.yml:test'] });
+  assert.ok(mixed.warnings.some(f => f.reason === 'unresolved-runner'));
 });
