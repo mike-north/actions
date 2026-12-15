@@ -17,11 +17,11 @@ export function classify(runsOn: unknown, options: ClassifyOptions = {}): Classi
   if (runsOn !== null && typeof runsOn === 'object' && !Array.isArray(runsOn)) {
     const mapping = runsOn as Record<string, unknown>;
     if (Object.keys(mapping).some(key => key !== 'group' && key !== 'labels')) return { class: 'unknown' };
-    if ('group' in mapping) {
+    if (Object.hasOwn(mapping, 'group')) {
       if (typeof mapping.group !== 'string' || !mapping.group.trim()) return { class: 'unknown' };
       group = mapping.group;
     }
-    labels = 'labels' in mapping ? mapping.labels : [];
+    labels = Object.hasOwn(mapping, 'labels') ? mapping.labels : [];
   }
   const values = typeof labels === 'string' ? [labels] : labels;
   if (!Array.isArray(values) || values.some(label => typeof label !== 'string' || !label.trim())) {

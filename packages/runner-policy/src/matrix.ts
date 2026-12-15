@@ -3,31 +3,58 @@ import { hasUnresolved, resolve, unresolved } from './expressions.js';
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const equal = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-export function matrices(raw: unknown, inputs: unknown): unknown[] {
+// Matrix variable names are case-insensitive. Reject ambiguous mappings.
+function normalize(value: Record<string, unknown>): Record<string, unknown> | undefined {
+  const entries = Object.entries(value).map(([key, v]) => [key.toLowerCase(), v] as const);
+  if (new Set(entries.map(([key]) => key)).size !== entries.length) return undefined;
+  return Object.fromEntries(entries);
+}
+
+export function matrices(raw: unknown, inputs: unknown, charge: (amount: number) => void = () => {}): unknown[] {
   if (raw === undefined) return [{}];
-  const matrix = resolve(raw, { inputs, matrix: unresolved });
-  if (!record(matrix) || hasUnresolved(matrix)) return [unresolved];
+  const resolved = resolve(raw, { inputs, matrix: unresolved }, false, charge);
+  if (!record(resolved) || hasUnresolved(resolved)) return [unresolved];
+  const matrix = normalize(resolved);
+  if (!matrix) return [unresolved];
   const { include = [], exclude = [], ...axes } = matrix;
   if (!Array.isArray(include) || !include.every(record) || !Array.isArray(exclude) || !exclude.every(record) || Object.values(axes).some(v => !Array.isArray(v))) return [unresolved];
-  let combinations: Record<string, unknown>[] = [{}];
-  for (const [key, values] of Object.entries(axes)) {
-    const next: Record<string, unknown>[] = [];
-    for (const item of combinations) for (const value of values as unknown[]) {
-      next.push({ ...item, [key]: value });
-      if (next.length > 256) return [unresolved];
-    }
-    combinations = next;
-  }
-  if (!Object.keys(axes).length) combinations = [];
-  combinations = combinations.filter(item => !exclude.some(e => Object.entries(e).every(([k, v]) => k in item && equal(item[k], v))));
-  const originals = combinations.map(item => ({ ...item }));
-  for (const addition of include) {
-    let matched = false;
-    originals.forEach((original, i) => {
-      if (Object.entries(addition).every(([k, v]) => !(k in original) || equal(original[k], v))) {
-        Object.assign(combinations[i]!, addition); matched = true;
+  const additions = include.map(normalize);
+  const exclusions = exclude.map(normalize);
+  if (additions.some(v => !v) || exclusions.some(v => !v)) return [unresolved];
+  const included = additions as Record<string, unknown>[];
+  const excluded = exclusions as Record<string, unknown>[];
+  const axisEntries = Object.entries(axes) as [string, unknown[]][];
+  const combinations: Record<string, unknown>[] = [];
+  let expansionWork = 0;
+  let exceeded = false;
+  function enumerate(index: number, item: Record<string, unknown>) {
+    if (exceeded || ++expansionWork > 10000) { exceeded = true; return; }
+    if (index === axisEntries.length) {
+      for (const entry of excluded) {
+        if (++expansionWork > 10000) { exceeded = true; return; }
+        if (Object.entries(entry).every(([k, v]) => Object.hasOwn(item, k) && equal(item[k], v))) return;
       }
-    });
+      combinations.push(item);
+      if (combinations.length > 256) exceeded = true;
+      return;
+    }
+    const [key, values] = axisEntries[index]!;
+    for (const value of values) {
+      enumerate(index + 1, { ...item, [key]: value });
+      if (exceeded) return;
+    }
+  }
+  if (axisEntries.length) enumerate(0, {});
+  if (exceeded) return [unresolved];
+  const originals = combinations.map(item => ({ ...item }));
+  for (const addition of included) {
+    let matched = false;
+    for (const [i, original] of originals.entries()) {
+      if (++expansionWork > 10000) return [unresolved];
+      if (Object.entries(addition).every(([k, v]) => !Object.hasOwn(original, k) || equal(original[k], v))) {
+        combinations[i] = { ...combinations[i], ...addition }; matched = true;
+      }
+    }
     if (!matched) combinations.push({ ...addition });
     if (combinations.length > 256) return [unresolved];
   }

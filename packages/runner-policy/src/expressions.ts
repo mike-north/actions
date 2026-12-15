@@ -3,15 +3,30 @@ export const unresolved = Symbol('unresolved');
 type Scope = { inputs: unknown; matrix: unknown };
 
 export function expression(source: string, scope: Scope): unknown {
-  const tokens = source.match(/\s*(?:'((?:''|[^'])*)'|(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)|([a-z_][\w-]*)|(\|\||&&|[().,\[\]]))/gi);
-  if (!tokens || tokens.join('').trim() !== source.trim()) return unresolved;
-  const parts = tokens.map(t => t.trim());
+  const lexer = /\s*(?:'((?:''|[^'])*)'|(-?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?)|([a-z_][\w-]*)|(\|\||&&|[().,\[\]]))/giy;
+  const parts: string[] = [];
+  let cursor = 0;
+  while (cursor < source.length) {
+    lexer.lastIndex = cursor;
+    const token = lexer.exec(source);
+    if (!token) {
+      if (/^\s*$/.test(source.slice(cursor))) break;
+      return unresolved;
+    }
+    parts.push(token[0].trim());
+    cursor = lexer.lastIndex;
+  }
+  if (!parts.length) return unresolved;
   let pos = 0;
   let invalid = false;
   const peek = () => parts[pos];
   const take = (s: string) => peek() === s ? (pos++, true) : false;
   const property = (value: unknown, key: unknown): unknown => {
     if (value === unresolved || typeof key !== 'string' && typeof key !== 'number' || value === null || typeof value !== 'object') return unresolved;
+    if (Array.isArray(value)) {
+      if (typeof key !== 'number' || !Number.isInteger(key) || key < 0 || key >= value.length) return unresolved;
+      return value[key];
+    }
     const obj = value as Record<string, unknown>;
     const found = Object.keys(obj).find(k => k.toLowerCase() === String(key).toLowerCase());
     return found === undefined ? null : obj[found];
@@ -62,8 +77,9 @@ export function expression(source: string, scope: Scope): unknown {
   return invalid || pos !== parts.length ? unresolved : result;
 }
 
-export function resolve(value: unknown, scope: Scope, preserve = false): unknown {
+export function resolve(value: unknown, scope: Scope, preserve = false, charge: (amount: number) => void = () => {}): unknown {
   if (typeof value === 'string') {
+    if (value.includes('${{')) charge(value.length);
     const pattern = /\$\{\{([\s\S]*?)\}\}/g;
     const matches = [...value.matchAll(pattern)];
     if (!matches.length) return value.includes('${{') ? (preserve ? value : unresolved) : value;
@@ -79,8 +95,8 @@ export function resolve(value: unknown, scope: Scope, preserve = false): unknown
     });
     return failed || result.includes('${{') ? (preserve ? result : unresolved) : result;
   }
-  if (Array.isArray(value)) return value.map(v => resolve(v, scope, preserve));
-  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v, scope, preserve)]));
+  if (Array.isArray(value)) return value.map(v => resolve(v, scope, preserve, charge));
+  if (value !== null && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolve(v, scope, preserve, charge)]));
   return value;
 }
 
