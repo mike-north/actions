@@ -1,0 +1,11 @@
+on: push
+jobs:
+  remote:
+    uses: org/repo/.github/workflows/ci.yml@v1
+  neither:
+    steps: []
+  both:
+    runs-on: ubuntu-latest
+    uses: ./bad
+  missing:
+    uses: ./.github/workflows/missing.yml

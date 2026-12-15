@@ -1,0 +1,14 @@
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        type: choice
+        options: [ubuntu-latest, self-hosted]
+      flag:
+        type: boolean
+  push:
+jobs:
+  test:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+  labels:
+    runs-on: [self-hosted, '${{ vars.missing }}']

@@ -1,0 +1,163 @@
+import { LineCounter, isMap, parseDocument } from 'yaml';
+import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from './classify.js';
+import { resolve, unresolved } from './expressions.js';
+import { matrices } from './matrix.js';
+import type { Visibility } from './visibility.js';
+
+export interface LintOptions {
+  visibility: Visibility;
+  readFile: (repoRelativePath: string) => Promise<string | undefined>;
+  entryFiles: readonly string[];
+  classifyOptions?: ClassifyOptions;
+}
+export interface Finding { file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
+export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: Finding[] }
+const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
+
+export async function lint(options: LintOptions): Promise<LintResult> {
+  const result: LintResult = { jobs: [], violations: [], warnings: [] };
+  const seen = new Set<string>();
+  const cache = new Map<string, Promise<Workflow | undefined>>();
+  let work = 0;
+  let capped = false;
+  function add(target: Finding[], finding: Finding) {
+    const key = JSON.stringify([target === result.violations ? 'v' : 'w', finding]);
+    if (!seen.has(key)) { seen.add(key); target.push(finding); }
+  }
+  function problem(file: string, line: number, chain: string[], message: string, runsOn: unknown = undefined, runnerClass: RunnerClass = 'unknown') {
+    add(result.violations, { file, line, chain, runsOn, class: runnerClass, message });
+  }
+  function load(file: string): Promise<Workflow | undefined> {
+    let promise = cache.get(file);
+    if (promise) return promise;
+    promise = (async () => {
+      let text: string | undefined;
+      try { text = await options.readFile(file); } catch { return undefined; }
+      if (text === undefined) return undefined;
+      const counter = new LineCounter();
+      try {
+        const doc = parseDocument(text, { lineCounter: counter, uniqueKeys: true });
+        if (doc.errors.length || !isMap(doc.contents)) {
+          const offset = doc.errors[0]?.pos[0] ?? 0;
+          problem(file, counter.linePos(offset).line, [], doc.errors.length ? `Invalid workflow YAML: ${doc.errors[0]!.message}` : 'Workflow must be a mapping');
+          return undefined;
+        }
+        const data: unknown = doc.toJS();
+        if (!record(data)) { problem(file, 1, [], 'Workflow must be a mapping'); return undefined; }
+        const lines = new Map<string, number>();
+        for (const pair of doc.contents.items) {
+          if (String((pair.key as { value?: unknown })?.value) !== 'jobs' || !isMap(pair.value)) continue;
+          for (const job of pair.value.items) {
+            const id = String((job.key as { value?: unknown })?.value);
+            const jobOffset = (job.key as { range?: number[] })?.range?.[0] ?? 0;
+            lines.set(id, counter.linePos(jobOffset).line);
+            if (isMap(job.value)) for (const field of job.value.items) {
+              const key = String((field.key as { value?: unknown })?.value);
+              const offset = (field.key as { range?: number[] })?.range?.[0] ?? jobOffset;
+              lines.set(`${id}:${key}`, counter.linePos(offset).line);
+            }
+          }
+        }
+        return { data, lines };
+      } catch { problem(file, 1, [], 'Invalid workflow YAML'); return undefined; }
+    })();
+    cache.set(file, promise);
+    return promise;
+  }
+  function triggers(on: unknown): string[] | undefined {
+    if (typeof on === 'string' && on) return [on];
+    if (Array.isArray(on) && on.length && on.every(v => typeof v === 'string' && v)) return on;
+    if (record(on) && Object.keys(on).length) return Object.keys(on);
+    return undefined;
+  }
+  function defaults(definitions: unknown): Record<string, unknown> {
+    if (!record(definitions)) return {};
+    return Object.fromEntries(Object.entries(definitions).map(([key, raw]) => {
+      const def = record(raw) ? raw : {};
+      return [key, 'default' in def ? def.default : def.type === 'boolean' ? false : def.type === 'number' ? 0 : ''];
+    }));
+  }
+  function contexts(on: unknown, events: string[]): Record<string, unknown>[] {
+    const all: Record<string, unknown>[] = [];
+    if (events.includes('workflow_dispatch')) {
+      const dispatch = record(on) && record(on.workflow_dispatch) ? on.workflow_dispatch : {};
+      const defs = record(dispatch.inputs) ? dispatch.inputs : {};
+      let variants: Record<string, unknown>[] = [{}];
+      for (const [key, raw] of Object.entries(defs)) {
+        const def = record(raw) ? raw : {};
+        const values = def.type === 'boolean' ? [true, false] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options : [defaults({ [key]: def })[key]];
+        if (variants.length * values.length > 256) return [{ __unresolved_context__: unresolved }];
+        variants = variants.flatMap(v => values.map(value => ({ ...v, [key]: value })));
+        if (variants.length > 256) return [{ __unresolved_context__: unresolved }];
+      }
+      all.push(...variants);
+    }
+    if (events.some(e => e !== 'workflow_call' && e !== 'workflow_dispatch')) all.push({});
+    return all;
+  }
+  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[]) {
+    const jobs = workflow.data.jobs;
+    if (!record(jobs) || !Object.keys(jobs).length) { problem(file, 1, chain, 'Workflow has missing or empty jobs'); return; }
+    for (const [id, raw] of Object.entries(jobs)) {
+      const jobChain = [...chain, `job "${id}"`];
+      const line = workflow.lines.get(id) ?? 1;
+      if (!record(raw)) { problem(file, line, jobChain, 'Job must be a mapping'); continue; }
+      const hasRuns = Object.hasOwn(raw, 'runs-on');
+      const hasUses = Object.hasOwn(raw, 'uses');
+      if (hasRuns === hasUses) { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Job must have exactly one of runs-on or uses'); continue; }
+      const strategy = record(raw.strategy) ? raw.strategy : {};
+      for (const matrix of matrices(strategy.matrix, inputs)) {
+        if (++work > 10000) {
+          if (!capped) { problem(file, line, jobChain, 'Workflow evaluation limit exceeded'); capped = true; }
+          return;
+        }
+        const scope = { inputs, matrix };
+        if (hasRuns) {
+          const resolved = resolve(raw['runs-on'], scope, true);
+          const whollyUnresolved = typeof raw['runs-on'] === 'string' && resolve(raw['runs-on'], scope) === unresolved;
+          const runner = whollyUnresolved ? { class: 'unknown' as const } : classify(resolved, options.classifyOptions);
+          const at = workflow.lines.get(`${id}:runs-on`) ?? line;
+          const display = resolved === undefined ? 'undefined' : JSON.stringify(resolved);
+          const description = whollyUnresolved ? 'runs-on is unresolved' : runner.class === 'unknown' ? 'runner is unknown' : `${runner.class === 'github-hosted' ? 'GitHub-hosted' : 'self-hosted'} runner in a ${options.visibility} repo`;
+          const finding: Finding = { file, line: at, chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
+          add(result.jobs, finding);
+          if (!isClassAllowed(runner.class, options.visibility)) add(result.violations, finding);
+          if (runner.class === 'self-hosted' && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(' -> ')} has unknown self-hosted labels: ${runner.unknownLabels.join(', ')}` });
+          continue;
+        }
+        const at = workflow.lines.get(`${id}:uses`) ?? line;
+        const uses = raw.uses;
+        if (typeof uses !== 'string' || !/^\.\/\.github\/workflows\/[^/\\.][^/\\]*\.ya?ml$/.test(uses) || uses.includes('..')) {
+          problem(file, at, jobChain, 'Unsupported reusable workflow reference; remote resolution is a later PR'); continue;
+        }
+        const path = uses.slice(2);
+        if (stack.includes(path)) { problem(file, at, jobChain, 'Reusable workflow call cycle'); continue; }
+        if (stack.length >= 10) { problem(file, at, jobChain, 'Reusable workflow nesting exceeds 10 levels'); continue; }
+        const before = result.violations.length;
+        const callee = await load(path);
+        if (!callee) { if (result.violations.length === before) problem(file, at, jobChain, `Reusable workflow ${uses} could not be read`); continue; }
+        const events = triggers(callee.data.on);
+        if (!events?.includes('workflow_call')) { problem(file, at, jobChain, `Reusable workflow ${uses} does not declare workflow_call`); continue; }
+        const call = record(callee.data.on) && record(callee.data.on.workflow_call) ? callee.data.on.workflow_call : {};
+        const provided = raw.with === undefined ? {} : resolve(raw.with, scope);
+        if (!record(provided)) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
+        await visit(path, callee, { ...defaults(call.inputs), ...provided }, [...jobChain, uses], [...stack, path]);
+      }
+    }
+  }
+  for (const file of options.entryFiles) {
+    const before = result.violations.length;
+    const workflow = await load(file);
+    if (!workflow) { if (before === result.violations.length) problem(file, 1, [], 'Workflow could not be read'); continue; }
+    const events = triggers(workflow.data.on);
+    if (!events) { problem(file, 1, [], 'Workflow has missing or invalid on'); continue; }
+    // Validate jobs even for uncalled reusable workflows.
+    if (!record(workflow.data.jobs) || !Object.keys(workflow.data.jobs).length) { problem(file, 1, [], 'Workflow has missing or empty jobs'); continue; }
+    for (const context of contexts(workflow.data.on, events)) {
+      try { await visit(file, workflow, '__unresolved_context__' in context ? unresolved : context, [], [file]); }
+      catch { problem(file, 1, [], 'Workflow contains invalid or excessively complex data'); }
+    }
+  }
+  return result;
+}

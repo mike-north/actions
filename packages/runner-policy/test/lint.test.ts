@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { lint, lintDirectory } from '../src/index.js';
+import { expression, unresolved } from '../src/expressions.js';
+import { matrices } from '../src/matrix.js';
+
+const fixture = (name: string) => fileURLToPath(new URL(`../../test/fixtures/${name}/`, import.meta.url));
+const locations = (items: { file: string; line: number; chain: string[] }[]) => items.map(({ file, line, chain }) => ({ file, line, chain }));
+const main = '.github/workflows/main.yml';
+
+test('local calls resolve each matrix input in both visibilities', async () => {
+  for (const visibility of ['private', 'public'] as const) {
+    const result = await lintDirectory(fixture('calls'), { visibility });
+    assert.deepEqual(locations(result.violations), [{ file: '.github/workflows/reuse.yml', line: 9, chain: ['job "call"', './.github/workflows/reuse.yml', 'job "unit"'] }]);
+    assert.equal(result.violations[0]!.class, visibility === 'private' ? 'github-hosted' : 'self-hosted');
+  }
+});
+
+test('dispatch and push contexts, unresolved labels, and deduplication', async () => {
+  const privateResult = await lintDirectory(fixture('events'), { visibility: 'private' });
+  assert.deepEqual(locations(privateResult.violations), [{ file: main, line: 12, chain: ['job "test"'] }]);
+  assert.deepEqual(locations(privateResult.warnings), [{ file: main, line: 14, chain: ['job "labels"'] }]);
+  const publicResult = await lintDirectory(fixture('events'), { visibility: 'public' });
+  assert.deepEqual(locations(publicResult.violations), [
+    { file: main, line: 14, chain: ['job "labels"'] },
+    { file: main, line: 12, chain: ['job "test"'] },
+  ]);
+});
+
+test('invalid calls and jobs report their declaring locations', async () => {
+  const result = await lintDirectory(fixture('errors'), { visibility: 'public' });
+  assert.deepEqual(locations(result.violations), [
+    { file: main, line: 4, chain: ['job "remote"'] },
+    { file: main, line: 5, chain: ['job "neither"'] },
+    { file: main, line: 8, chain: ['job "both"'] },
+    { file: main, line: 11, chain: ['job "missing"'] },
+  ]);
+});
+
+test('expression language short circuits and fails closed', () => {
+  const scope = { inputs: { value: 'ok' }, matrix: { nested: { X: 'yes' } } };
+  assert.equal(expression("'a' || vars.x", scope), 'a');
+  assert.equal(expression("'a' || contains('x', 'y')", scope), 'a');
+  assert.equal(expression("vars.x || 'a'", scope), unresolved);
+  assert.equal(expression("INPUTS.value && matrix.nested['x']", scope), 'yes');
+  assert.deepEqual(expression("fromJSON('[1,2]')", scope), [1, 2]);
+  assert.equal(expression("inputs.value == 'ok'", scope), unresolved);
+});
+
+test('matrix include and exclude follow original combinations', () => {
+  assert.deepEqual(matrices({ fruit: ['apple', 'pear'], animal: ['cat', 'dog'], exclude: [{ animal: 'dog' }], include: [
+    { color: 'green' }, { color: 'pink', animal: 'cat' }, { fruit: 'banana' }, { fruit: 'banana', color: 'yellow' },
+  ] }, {}), [
+    { fruit: 'apple', animal: 'cat', color: 'pink' }, { fruit: 'pear', animal: 'cat', color: 'pink' },
+    { fruit: 'banana' }, { fruit: 'banana', color: 'yellow' },
+  ]);
+  assert.deepEqual(matrices({ include: [{ a: 1 }, { a: 2 }] }, {}), [{ a: 1 }, { a: 2 }]);
+  assert.deepEqual(matrices({ x: '${{ vars.x }}' }, {}), [unresolved]);
+});
+
+test('parse and structural errors fail closed', async () => {
+  for (const text of ['on: push\non: pull_request\njobs: {}', '- item', 'jobs: {}', 'on: push\njobs: {}']) {
+    const result = await lint({ visibility: 'private', entryFiles: [main], readFile: async () => text });
+    assert.equal(result.violations.length, 1, text);
+    assert.equal(result.violations[0]!.file, main);
+  }
+});
+
+
+test('cycles, missing workflow_call, and unresolved calls fail closed', async () => {
+  const files: Record<string, string> = {
+    [main]: `on: push
+jobs:
+  cycle:
+    uses: ./.github/workflows/cycle.yml
+  invalid:
+    uses: ./.github/workflows/invalid.yml
+  unresolved:
+    runs-on: "${"${{ vars.runner }}"}"
+`,
+    '.github/workflows/cycle.yml': `on: workflow_call
+jobs:
+  again:
+    uses: ./.github/workflows/cycle.yml
+`,
+    '.github/workflows/invalid.yml': `on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+`,
+  };
+  for (const visibility of ['private', 'public'] as const) {
+    const result = await lint({ visibility, entryFiles: [main], readFile: async path => files[path] });
+    assert.deepEqual(locations(result.violations), [
+      { file: '.github/workflows/cycle.yml', line: 4, chain: ['job "cycle"', './.github/workflows/cycle.yml', 'job "again"'] },
+      { file: main, line: 6, chain: ['job "invalid"'] },
+      { file: main, line: 8, chain: ['job "unresolved"'] },
+    ]);
+    assert.match(result.violations[2]!.message, /unresolved/);
+  }
+});
