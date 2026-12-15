@@ -9,7 +9,8 @@ export function validateYaml(node: unknown, aliasTarget: (alias: import('yaml').
   if (isAlias(node)) {
     if (!active.size) budget.aliasOffset = offset;
     const target = aliasTarget(node);
-    if (!target || active.has(target)) return;
+    if (!target) return;
+    if (active.has(target)) return { message: 'Recursive workflow YAML alias', offset };
     active.add(target);
     const error = validateYaml(target, aliasTarget, path, depth + 1, budget, active);
     active.delete(target);

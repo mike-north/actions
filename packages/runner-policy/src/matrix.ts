@@ -1,13 +1,16 @@
 import { asciiKey, hasUnresolved, resolve, unresolved } from './expressions.js';
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
-function equal(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equal(v, b[i]));
+function compare(a: unknown, b: unknown): 'equal' | 'different' | 'uncertain' {
+  if (a === unresolved || b === unresolved) return 'uncertain';
+  const combine = (values: ('equal' | 'different' | 'uncertain')[]) => values.includes('different') ? 'different' : values.includes('uncertain') ? 'uncertain' : 'equal';
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length ? combine(a.map((v, i) => compare(v, b[i]))) : 'different';
   if (record(a) && record(b)) {
     const left = normalize(a), right = normalize(b);
-    return !!left && !!right && Object.keys(left).length === Object.keys(right).length && Object.keys(left).every(k => Object.hasOwn(right, k) && equal(left[k], right[k]));
+    if (!left || !right || Object.keys(left).length !== Object.keys(right).length || !Object.keys(left).every(k => Object.hasOwn(right, k))) return 'different';
+    return combine(Object.keys(left).map(k => compare(left[k], right[k])));
   }
-  return a === b;
+  return a === b ? 'equal' : 'different';
 }
 
 // Matrix variable names are case-insensitive. Reject ambiguous mappings.
@@ -64,14 +67,13 @@ function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void)
   const excluded = exclusions as Record<string, unknown>[];
   let uncertain = unknownInclude || unknownExclude;
   const affected = new Set<string>();
-  const compare = (a: unknown, b: unknown): boolean | undefined => hasUnresolved(a) || hasUnresolved(b) ? undefined : equal(a, b);
   const match = (item: Record<string, unknown>, entry: Record<string, unknown>, include: boolean): boolean | undefined => {
     let unknown = false;
     for (const [key, value] of Object.entries(entry)) {
       if (!Object.hasOwn(item, key)) { if (!include) return false; continue; }
       const same = compare(item[key], value);
-      if (same === false) return false;
-      if (same === undefined) unknown = true;
+      if (same === 'different') return false;
+      if (same === 'uncertain') unknown = true;
     }
     return unknown ? undefined : true;
   };
@@ -137,7 +139,7 @@ function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void)
     const keys = new Set([...Object.keys(axes), ...included.flatMap(entry => Object.keys(entry))]);
     remainder = Object.fromEntries([...keys].map(key => {
       const values = combinations.length ? combinations.map(row => row[key]) : Array.isArray(axes[key]) ? axes[key] as unknown[] : [];
-      return [key, affected.has(key) || !values.length || values.some(value => !equal(value, values[0])) ? unresolved : values[0]];
+      return [key, affected.has(key) || !values.length || values.some(value => compare(value, values[0]) !== 'equal') ? unresolved : values[0]];
     }));
   }
   return { status: 'ok', rows: combinations, ...(uncertain ? { remainder } : combinations.length ? {} : { remainder: unresolved }) };

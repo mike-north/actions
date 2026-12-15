@@ -533,6 +533,10 @@ test('input values must match their declared runtime type on every path', async 
         const actualType = dispatch && type === 'missing' ? 'string' : type;
         const validType = ['string', 'number', 'boolean', ...(dispatch ? ['choice', 'environment'] : [])].includes(actualType);
         const valid = validType && (actualType === valueType || ['string', 'choice', 'environment'].includes(actualType) && ['string', 'number', 'boolean'].includes(valueType));
+        if (kind === 'with' && valueType === 'invalid') {
+          assert.ok(result.violations.some(f => f.reason === 'invalid'), `${kind} / ${type} / ${value}`);
+          continue;
+        }
         assert.equal(result.jobs.some(job => job.class === 'unknown'), !valid, `${kind} / ${type} / ${value}`);
         if (valid) {
           const truthy = valueType === 'string' || ['string', 'choice', 'environment'].includes(actualType);

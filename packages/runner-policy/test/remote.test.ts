@@ -34,9 +34,10 @@ test('deduplication, cycles, unavailable and exceptions', async () => {
   const missing = await run();
   assert.equal(requests, 1);
   assert.equal(missing.violations.length, 2);
-  const allowed = await run({ allowUnresolved: ['main.yml:one'], unavailable: 'warn' });
-  assert.equal(allowed.violations.length, 0);
-  assert.ok(allowed.warnings.some(f => f.message.includes('allowed')));
+  const allowed = await run({ allowUnresolved: ['main.yml:one'] });
+  assert.equal(allowed.violations.length, 1);
+  assert.ok(allowed.violations[0]?.chain.includes('job "two"'));
+  assert.ok(allowed.warnings.some(f => f.chain.includes('job "one"') && f.message.includes('allowed')));
   const cycle = await run({ readRemote: async () => ({ status: 'found', commit: sha, text: entry('acme/repo/.github/workflows/a.yml@feature/x').replace('on: push', 'on: workflow_call') }), allowUnresolved: ['main.yml:one'] });
   assert.ok(cycle.violations.some(f => /cycle/.test(f.message)));
   assert.ok(cycle.warnings.some(f => f.reason === 'stale-exception'));
@@ -331,4 +332,45 @@ test('SHA case is normalized before cycle checks and local actions are not remot
   assert.equal(calls, 1);
   const pins = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => 'on: push\njobs:\n  call:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./tools/setup@local\n      - uses: $/tools/setup@local\n      - uses: docker://image@tag\n', requireShaPins: 'error' });
   assert.ok(!pins.violations.some(f => f.reason === 'sha-pin'));
+});
+
+test('nested matrix mismatches override unresolved leaves', async () => {
+  const text = 'on: push\njobs:\n  call:\n    strategy:\n      matrix: {config: [{runner: self-hosted, arch: x64, image: "${{ vars.IMAGE }}"}], exclude: [{config: {runner: ubuntu-latest, arch: arm64, image: legacy}}]}\n    runs-on: ${{ matrix.config.runner }}\n';
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text, allowUnresolved: ['main.yml:call'] });
+  assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
+});
+
+test('malformed inputs and known type mismatches remain invalid', async () => {
+  for (const response of [{ status: 'unavailable' } as const, { status: 'found', commit: sha, text: reusable('ubuntu-latest') } as const]) {
+    let calls = 0;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    with: {runner: ["\${{ vars.X }}"]}\n`, readRemote: async () => { calls++; return response; }, allowUnresolved: ['main.yml:call'], unavailable: 'warn', requireShaPins: 'off' });
+    assert.ok(result.violations.some(f => f.reason === 'invalid'));
+    assert.equal(calls, 0);
+  }
+  const callee = 'on:\n  workflow_call:\n    inputs:\n      runner: {type: boolean}\njobs:\n  test: {runs-on: ubuntu-latest}\n';
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    with: {runner: nope}\n`, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+  assert.ok(result.violations.some(f => f.reason === 'invalid'));
+});
+
+test('symbolic and pinned calls share immutable workflow content', async () => {
+  let contents = 0;
+  const reader = createGitHubReader({ fetch: async input => {
+    if (String(input).includes('/commits/')) return new Response(sha);
+    contents++;
+    return contents === 1 ? new Response('on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  test: {runs-on: "${{ inputs.runner }}"}\n') : new Response(null, { status: 503 });
+  } });
+  const text = `on: push\njobs:\n  one: {uses: Acme/Repo/.github/workflows/a.yml@main, with: {runner: ubuntu-latest}}\n  two: {uses: Acme/Repo/.github/workflows/a.yml@${sha}, with: {runner: self-hosted}}\n`;
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text, readRemote: reader, unavailable: 'warn', requireShaPins: 'off' });
+  assert.equal(contents, 1);
+  assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
+});
+
+test('recursive aliases are rejected and sibling annotations retain their source', async () => {
+  const recursive = 'on: workflow_call\njobs:\n  loop:\n    strategy: {matrix: &loop {x: [*loop]}}\n    runs-on: ubuntu-latest\n';
+  const local = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => recursive });
+  assert.ok(local.violations.some(f => f.reason === 'invalid' && /alias/i.test(f.message)));
+  const text = `on: push\njobs:\n  one: {uses: ${call}}\n  two: {runs-on: self-hosted}\n`;
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text, readRemote: async () => ({ status: 'found', commit: sha, text: recursive }), requireShaPins: 'off' });
+  assert.ok(result.violations.some(f => f.reason === 'invalid'));
+  assert.deepEqual(result.violations.find(f => f.runsOn === 'self-hosted')?.source, { file: main, line: 4 });
 });
