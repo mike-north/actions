@@ -10,7 +10,14 @@ changes under `.github/` before you merge them. Write runner labels out in the w
 manual run takes its runner from a free-text input, the check sees only the input's default
 value, so use a `choice` input whose options are all self-hosted instead.
 
-## 1. Give the repo a runner
+## 1. Set a spending limit
+
+Set an Actions budget in your GitHub billing settings that stops usage at its limit. Do this
+first, because a budget does not count what was spent before you created it. A pull request
+that moves a job to a GitHub-hosted runner can start that job before the check fails, and
+again on each push or re-run. The budget is what limits the cost of that.
+
+## 2. Give the repo a runner
 
 Install the GitHub App that starts your self-hosted runners on the repo. It starts a fresh
 runner for each job, so there is nothing to register by hand.
@@ -18,14 +25,15 @@ runner for each job, so there is nothing to register by hand.
 Jobs ask for a runner with the labels `[self-hosted, pod-host]`. A job that asks for a label
 no host has will wait in the queue and never start.
 
-The shared gate workflow in step 2 needs GitHub Actions runner 2.336.0 or newer. The version
-is in the first lines of any job's log, under "Set up job".
+The gate workflow in step 3 needs GitHub Actions runner 2.336.0 or newer, and the separate
+check there needs 2.327.1 or newer. The version is in the first lines of any job's log, under
+"Set up job". Upgrade an older runner first.
 
 Your hosts run whatever code a pull request contains, so this setup is for repos where you
 trust everyone who can open one. In Settings > Actions > General, leave
 **Run workflows from fork pull requests** off.
 
-## 2. Add the gate
+## 3. Add the gate
 
 This way works when the repo has the same owner as `mike-north/actions`, because GitHub lets
 a shared workflow use your self-hosted runners only then. For any other owner, use the
@@ -98,6 +106,9 @@ jobs:
       - uses: mike-north/actions/runner-policy@<40-char sha> # v0.1.0
 ```
 
+Your tests stay in their own workflow. If the repo has none yet, create `ci.yml` from the
+first example without the `gate` job and the `needs: gate` line.
+
 ### For either one
 
 Run the check on every pull request, without a `paths` or `branches` filter. Do not give its
@@ -106,9 +117,9 @@ first two can skip the job, which GitHub counts as passing, and the third hides 
 
 If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 
-## 3. Make the check required
+## 4. Make the check required
 
-1. Open a pull request with the workflow from step 2, from a branch in the same repo. Wait
+1. Open a pull request with the workflow from step 3, from a branch in the same repo. Wait
    until the check passes, then merge it. GitHub lets you require only a check that has
    passed in the repo in the last seven days.
 2. In Settings > Rules > Rulesets, create a ruleset for the default branch that requires a
@@ -116,9 +127,9 @@ If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
    the separate check, with GitHub Actions as its source. Turn on **Require branches to be up
    to date before merging**, so that an old result cannot outlive a policy change. Set the
    enforcement to **Active**.
-3. Open a second pull request that sets a job to `runs-on: ubuntu-latest`. That same check
-   should fail with "GitHub-hosted runner in a private repo", and the merge box should list
-   it as required. Then close the pull request.
+3. Open a second pull request that sets your `test` job, not the check's own job, to
+   `runs-on: ubuntu-latest`. The required check should fail with "GitHub-hosted runner in a
+   private repo", and the merge box should list it as required. Then close the pull request.
 
 Require the gate itself, not only the jobs that depend on it. When the gate fails, those
 jobs are skipped, and GitHub counts a skipped job as passing.
@@ -126,7 +137,7 @@ jobs are skipped, and GitHub counts a skipped job as passing.
 GitHub offers rulesets and branch protection on private repos only with a paid plan. Without
 one the check still runs and shows a failure, but nothing stops a merge.
 
-## 4. Keep the pins fresh
+## 5. Keep the pins fresh
 
 Dependabot can update the SHA and the version comment together. Add
 `.github/dependabot.yml`:
@@ -141,14 +152,8 @@ updates:
 ```
 
 GitHub treats workflow runs started by Dependabot like runs from a fork. With fork workflows
-off, as in step 1, the required check may not run on its pull requests. If that happens, make
+off, as in step 2, the required check may not run on its pull requests. If that happens, make
 the same change on a branch of your own and open the pull request from there.
-
-## 5. Set a spending limit
-
-Set an Actions budget in your GitHub billing settings that stops usage at its limit. A pull
-request that moves a job to a GitHub-hosted runner can start that job before the gate fails,
-and again on each push or re-run. The budget is what limits the cost of that.
 
 ## When the gate fails
 
@@ -182,17 +187,18 @@ enough. An exception never excuses a job that certainly uses the wrong runner.
 
 ### Workflows in another private repo
 
-Two separate things need access to a reusable workflow in another private repo:
+The other repo must have the same owner as this one. Two separate things need access to it:
 
-- GitHub, to run it. In the other repo, allow access under Settings > Actions > General >
-  Access.
+- GitHub, to run the workflow. In the other repo, go to Settings > Actions > General > Access
+  and choose **Accessible from repositories owned by** your user.
 - The check, to read it. Use the separate check and give its step a `token`. That token
   replaces the default one, so it needs contents read on both repos. The gate workflow has no
   token input.
 
 If you would rather not create a token, an exception also makes the check pass, but then
-nothing checks the jobs in that workflow. Read the workflow at the pinned SHA yourself first,
-and again whenever the SHA changes:
+nothing checks the jobs in that workflow. Read it yourself at the pinned SHA, with the inputs
+you pass, along with every workflow it calls. Each of those calls must be pinned to a full SHA
+too, or its runner can change without you noticing. Do this again whenever the SHA changes:
 
 ```yaml
 allow-unresolved:
@@ -204,19 +210,24 @@ allow-unresolved:
 The rule reverses for public repos: every job must use a GitHub-hosted runner, because
 outside contributors could otherwise run code on your hosts. Do these in order:
 
-1. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
-   are still going.
-2. Remove the repo from the runner GitHub App. In Settings > Actions > Runners, check that
+1. While the repo is still private, merge a pull request that removes every
+   `pull_request_target` trigger. Outside pull requests can start those workflows without your
+   approval.
+2. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
+   are still going. Delete the repo's secrets for reading other private repos, and revoke
+   any of those tokens that nothing else uses.
+3. Remove the repo from the runner GitHub App. In Settings > Actions > Runners, check that
    no self-hosted runner is available to the repo.
-3. Change the repo's visibility to public.
-4. Enable Actions again. Before anything else, set the approval rule for fork pull requests
+4. Change the repo's visibility to public.
+5. Enable Actions again. Before anything else, set the approval rule for fork pull requests
    to **Require approval for all external contributors**.
-5. Open a pull request that moves everything to GitHub-hosted runners:
+6. Open a pull request that moves everything to GitHub-hosted runners:
    - Change every `runs-on` to a GitHub-hosted label such as `ubuntu-latest`.
    - For each reusable workflow you call, change its runner input, or move to a SHA whose jobs
      use GitHub-hosted runners.
    - Replace any action or reusable workflow that lives in a private repo, including ones used
      inside the reusable workflows you keep. A public repo cannot use them.
+   - If you gave the check a `token`, remove it.
    - If you use the gate workflow, pass it the same label:
 
    ```yaml
@@ -227,4 +238,6 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    ```
 
 The workflow changes come last because the gate fails GitHub-hosted jobs for as long as the
-repo is private. The check follows the new visibility from the next event onwards.
+repo is private. Until that pull request is merged, runs from the default branch fail or wait
+for a runner that is no longer there. The check follows the new visibility from the next event
+onwards.
