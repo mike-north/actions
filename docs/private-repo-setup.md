@@ -4,7 +4,7 @@ This guide makes a private repo run its CI on self-hosted runners, and adds a ch
 fails when a workflow could use a GitHub-hosted runner. In a private repo, those use up your
 account's included allowance and can cost money after that.
 
-The check reads the workflow files and blocks the merge. It does not stop other workflows
+The check reads the workflow files and blocks merges into the branches you require it on. It does not stop other workflows
 from starting, and someone who can edit a workflow can also remove the check, so review
 changes under `.github/` before you merge them. Write runner labels out in the workflow. If a
 manual run takes its runner from a free-text input, the check sees only the input's default
@@ -131,14 +131,14 @@ If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 1. Open a pull request with the workflow from step 3, from a branch in the same repo. Wait
    until the check passes, then merge it. GitHub lets you require only a check that has
    passed in the repo in the last seven days.
-2. In Settings > Rules > Rulesets, create a ruleset for the default branch that requires a
-   pull request and requires the status check `gate / gate`, or `runner-policy` if you used
+2. In Settings > Rules > Rulesets, create a ruleset that targets the default branch, and
+   any other branch you maintain, such as a release branch. It should require a pull request and requires the status check `gate / gate`, or `runner-policy` if you used
    the separate check, with GitHub Actions as its source. Turn on **Require branches to be up
    to date before merging**, so that an old result cannot outlive a policy change. Set the
    enforcement to **Active**.
-3. Open a second pull request that sets your `test` job, not the check's own job, to
-   `runs-on: ubuntu-latest`. The required check should fail with "GitHub-hosted runner in a
-   private repo", and the merge box should list it as required. Then close the pull request.
+3. Open a second pull request that adds a job with `runs-on: ubuntu-latest` and the single
+   step `run: "true"`. The required check should fail with "GitHub-hosted runner in a private
+   repo", and GitHub should block the merge because of it. Then close the pull request.
 
 Require the gate itself, not only the jobs that depend on it. When the gate fails, those
 jobs are skipped, and GitHub counts a skipped job as passing.
@@ -161,8 +161,9 @@ updates:
 ```
 
 GitHub treats workflow runs started by Dependabot like runs from a fork. With fork workflows
-off, as in step 2, the required check may not run on its pull requests. If that happens, make
-the same change on a branch of your own and open the pull request from there.
+off, as in step 2, the required check may not run on its pull requests. If you give the check a
+`token` from a secret, it can also fail there, because those runs cannot read Actions secrets.
+In either case, make the same change on a branch of your own and open the pull request from there.
 
 ## When the gate fails
 
@@ -201,14 +202,19 @@ The other repo must have the same owner as this one. Two separate things need ac
 - GitHub, to run the workflow. In the other repo, go to Settings > Actions > General > Access
   and choose **Accessible from repositories owned by** your user.
 - The check, to read it. Use the separate check and give its step a `token`. That token
-  replaces the default one, so it needs contents read on both repos. The gate workflow has no
-  token input. If `gate / gate` is already required, add the separate check first, see it pass,
-  change the required check in the ruleset to `runner-policy`, and only then remove the gate.
+  replaces the default one, so it needs contents read on this repo and on every private repo
+  whose workflows are called, directly or through another workflow. The gate workflow has no
+  token input.
 
-If you would rather not create a token, an exception turns the "could not be read" failure
-for that job into a warning, but then nothing checks the jobs in that workflow. Read it yourself at the pinned SHA, with the inputs
-you pass, along with every workflow it calls. A call to a workflow in another repo must be
-pinned to a full SHA too, or its runner can change without you noticing. Do this again whenever the SHA changes:
+If `gate / gate` is already required, switch before you add the call. Add the separate check,
+see it pass and merge it, change the required check in the ruleset to `runner-policy`, and
+then remove the gate.
+
+If you would rather not create a token, an exception turns the "could not be read" failure for
+that job into a warning, but then nothing checks the jobs in that workflow. Read it yourself at
+the pinned SHA, with the inputs you pass, along with every workflow it calls. A call to a
+workflow in another repo must be pinned to a full SHA too, or its runner can change without
+you noticing. Do this again whenever the SHA changes:
 
 ```yaml
 allow-unresolved:
@@ -222,8 +228,8 @@ outside contributors could otherwise run code on your hosts. Do these in order:
 
 1. While the repo is still private, merge a pull request that removes every
    `pull_request_target` trigger. If it is a workflow's only trigger, delete the workflow or
-   give it another trigger. Outside pull requests can start those workflows without your
-   approval.
+   give it another trigger. Where Actions settings allow that event, outside pull requests
+   can start those workflows without your approval.
 2. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
    are still going. Delete the repo's secrets for reading other private repos, and revoke
    any of those tokens that nothing else uses.
