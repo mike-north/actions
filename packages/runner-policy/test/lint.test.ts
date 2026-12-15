@@ -60,6 +60,20 @@ test('expression language short circuits and fails closed', () => {
   assert.equal(expression('!true', scope), unresolved);
 });
 
+test('partial strings retain known truthiness and equality constraints', () => {
+  const base = { inputs: {}, matrix: {} };
+  const prefix = resolve('Corp-${{ vars.X }}', base);
+  const empty = resolve('${{ vars.X }}suffix', base);
+  const other = resolve('other-${{ vars.X }}', base);
+  const compatible = resolve('corp-long-${{ vars.X }}', base);
+  const scope = { inputs: { prefix, empty, other, compatible }, matrix: {} };
+  assert.equal(expression("inputs.prefix || 'fallback'", scope), prefix);
+  assert.equal(expression("inputs.prefix && 'selected'", scope), 'selected');
+  for (const op of ['||', '&&']) assert.equal(expression(`inputs.empty ${op} 'selected'`, scope), unresolved);
+  for (const expr of ["inputs.prefix == 'ubuntu-latest'", "'cor' == inputs.prefix", 'inputs.prefix == inputs.other']) assert.equal(expression(expr, scope), false, expr);
+  for (const expr of ["inputs.prefix == 'CORP-runner'", "'corp-runner' == inputs.prefix", 'inputs.prefix == inputs.compatible', "inputs.empty == 'anything'", 'fromJSON(inputs.prefix)', 'fromJSON(inputs.empty)']) assert.equal(expression(expr, scope), unresolved, expr);
+});
+
 test('matrix include and exclude follow original combinations', () => {
   assert.deepEqual(matrices({ fruit: ['apple', 'pear'], animal: ['cat', 'dog'], include: [
     { color: 'green' }, { color: 'pink', animal: 'cat' }, { fruit: 'apple', shape: 'circle' }, { fruit: 'banana' }, { fruit: 'banana', animal: 'cat' },

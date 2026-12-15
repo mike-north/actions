@@ -66,6 +66,8 @@ test('reader resolves refs, permits only verified redirects, and classifies resp
     const url = String(input);
     calls.push({ url, accept: new Headers(init?.headers).get('accept'), authorization: new Headers(init?.headers).get('authorization') });
     if (url.includes('/commits/tags/')) return new Response(sha);
+    const headers = new Headers(init?.headers);
+    if (headers.get('accept') !== 'application/vnd.github.raw+json' || headers.get('x-github-api-version') !== '2022-11-28') return new Response(null, { status: 400 });
     if (url.includes('/repos/')) return new Response(null, { status: 301, headers: { location: `https://api.github.com/repositories/123/contents/.github/workflows/a%20b.yml?ref=${sha}` } });
     return new Response('ok');
   } });
@@ -86,6 +88,15 @@ test('reader resolves refs, permits only verified redirects, and classifies resp
     assert.equal((await read({ owner: 'a', repo: 'b', path: 'x', ref: sha })).status, expected);
   }
   assert.throws(() => createGitHubReader({ apiUrl: 'http://example.com' }), /HTTPS/);
+});
+
+test('known partial input prefixes determine logical runner expressions', async () => {
+  for (const runner of ["inputs.runner || 'ubuntu-latest'", "inputs.runner && 'self-hosted' || 'ubuntu-latest'"]) {
+    const callee = `on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  test:\n    runs-on: \${{ ${runner} }}\n`;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    with: {runner: "corp-\${{ vars.RUNNER_POOL }}"}\n`, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+    assert.ok(result.violations.some(f => f.reason === 'runner'), runner);
+    assert.ok(!result.warnings.some(f => f.reason === 'unresolved-runner'), runner);
+  }
 });
 
 test('reader bounds response body and timeout', async () => {
