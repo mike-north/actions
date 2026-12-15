@@ -1,8 +1,9 @@
-import { asciiKey, isPartial, resolve, unresolved } from './expressions.js';
+import { asciiKey, isPartial, possibleValues, resolve, unresolved } from './expressions.js';
 
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isUnknown = (value: unknown): boolean => isPartial(value) || !!possibleValues(value);
+const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) && !possibleValues(v);
 function compare(a: unknown, b: unknown): 'equal' | 'different' | 'uncertain' {
-  if (a === unresolved || b === unresolved || isPartial(a) || isPartial(b)) return 'uncertain';
+  if (a === unresolved || b === unresolved || isUnknown(a) || isUnknown(b)) return 'uncertain';
   const combine = (values: ('equal' | 'different' | 'uncertain')[]) => values.includes('different') ? 'different' : values.includes('uncertain') ? 'uncertain' : 'equal';
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length ? combine(a.map((v, i) => compare(v, b[i]))) : 'different';
   if (record(a) && record(b)) {
@@ -51,15 +52,16 @@ export function expandMatrix(raw: unknown, inputs: unknown, charge: (amount: num
 }
 function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void): MatrixResult {
   if (raw === undefined) return { status: 'ok', rows: [{}] };
-  const resolved = resolve(raw, { inputs, matrix: unresolved }, false, charge);
-  if (resolved === unresolved || isPartial(resolved)) return { status: 'ok', rows: [unresolved] };
+  const obscure = (value: unknown): unknown => possibleValues(value) ? unresolved : isPartial(value) ? value : Array.isArray(value) ? value.map(obscure) : record(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, obscure(item)])) : value;
+  const resolved = obscure(resolve(raw, { inputs, matrix: unresolved }, false, charge));
+  if (resolved === unresolved || isUnknown(resolved)) return { status: 'ok', rows: [unresolved] };
   if (!record(resolved) || !safeKeys(resolved)) return { status: 'invalid' };
   const matrix = normalize(resolved);
   if (!matrix) return { status: 'invalid' };
   const { include: rawInclude = [], exclude: rawExclude = [], ...rawAxes } = matrix;
-  const list = (value: unknown) => isPartial(value) ? unresolved : Array.isArray(value) ? value.map(item => isPartial(item) ? unresolved : item) : value;
+  const list = (value: unknown) => isUnknown(value) ? unresolved : Array.isArray(value) ? value.map(item => isUnknown(item) ? unresolved : item) : value;
   const include = list(rawInclude), exclude = list(rawExclude);
-  const axes = Object.fromEntries(Object.entries(rawAxes).map(([key, value]) => [key, isPartial(value) ? unresolved : value]));
+  const axes = Object.fromEntries(Object.entries(rawAxes).map(([key, value]) => [key, isUnknown(value) ? unresolved : value]));
   if (include !== unresolved && (!Array.isArray(include) || !include.every(v => v === unresolved || record(v))) || exclude !== unresolved && (!Array.isArray(exclude) || !exclude.every(v => v === unresolved || record(v))) || Object.values(axes).some(v => v !== unresolved && !Array.isArray(v))) return { status: 'invalid' };
   const unknownInclude = include === unresolved || (Array.isArray(include) && include.includes(unresolved));
   const unknownExclude = exclude === unresolved || (Array.isArray(exclude) && exclude.includes(unresolved));

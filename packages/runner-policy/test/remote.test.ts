@@ -552,3 +552,24 @@ test('known boolean inputs select concrete runners through operators', async () 
     }
   }
 });
+
+test('expression refs are invalid before any remote request', async () => {
+  for (const ref of ['${{inputs.ref}}', '${{ inputs.ref }}']) {
+    let requests = 0;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(`org/repo/.github/workflows/a.yml@${ref}`), readRemote: async () => { requests++; return { status: 'unavailable' }; }, allowUnresolved: ['main.yml:call'] });
+    assert.ok(result.violations.some(f => f.reason === 'invalid'));
+    assert.equal(requests, 0);
+    const reader = createGitHubReader({ fetch: async () => { requests++; throw new Error('unexpected fetch'); } });
+    assert.equal((await reader({ owner: 'org', repo: 'repo', path: '.github/workflows/a.yml', ref })).status, 'not-found');
+    assert.equal(requests, 0);
+  }
+});
+
+test('finite possibilities survive a string input of a called workflow', async () => {
+  const callee = `on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  test:\n    runs-on: \${{ inputs.runner }}\n`;
+  for (const [choices, reason] of [["'self-hosted-big' || 'self-hosted'", 'runner'], ["'ubuntu-latest' || 'self-hosted'", undefined]]) {
+    const text = `${entry(`org/repo/.github/workflows/a.yml@${sha}`)}    with:\n      runner: "\${{ vars.BIG && ${choices} }}"\n`;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'] });
+    assert.deepEqual(result.violations.map(f => f.reason), reason ? [reason] : [], choices);
+  }
+});

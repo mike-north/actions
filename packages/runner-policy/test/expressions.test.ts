@@ -85,7 +85,7 @@ test('logical operators carry truthiness without exposing an unknown value', () 
     ["((vars.X == 'true') && false) || 'self-hosted'", 'self-hosted'],
     ['!(vars.X || true)', false], ['!(vars.X && 0)', true],
     ["(vars.X || true) && 'yes'", 'yes'], ["vars.X && false && 'x' || 'y'", 'y'],
-    ["vars.X && 'x' || 'y'", unresolved], ['vars.X && false', unresolved],
+    ['vars.X && false', unresolved],
     ['vars.X || true', unresolved], ['(vars.X && false) == false', unresolved],
     ['(vars.X || true) != true', unresolved], ['(vars.X || true) >= 0', unresolved],
     ["fromJSON('[1]')[vars.X && false]", unresolved], ['(vars.X || true).key', unresolved],
@@ -115,4 +115,17 @@ test('a public workflow cannot allowlist a runner that the expression resolves',
     assert.deepEqual(result.violations.map(f => [f.reason, f.runsOn]), [['runner', 'self-hosted']], source);
     assert.deepEqual(result.warnings.map(f => f.reason), ['stale-exception'], source);
   }
+});
+
+test('logical branches retain bounded concrete possibilities', async () => {
+  const { possibleValues, hasUnresolved } = await import('../src/expressions.js');
+  const value = expression("vars.x && 'self-hosted-big' || 'self-hosted'", scope);
+  assert.deepEqual(possibleValues(value), ['self-hosted', 'self-hosted-big']);
+  assert.equal(hasUnresolved(value), true);
+  assert.equal(expression("(vars.x && 'self-hosted') || 'self-hosted'", scope), 'self-hosted');
+  assert.equal(expression("vars.x && 'a' || vars.y", scope), unresolved);
+  assert.equal(expression("(vars.x && 'a' || 'b') == 'a'", scope), unresolved);
+  assert.ok(isPartial(resolve("prefix-${{ vars.x && 'a' || 'b' }}", scope)));
+  const branches = Array.from({ length: 17 }, (_, i) => `(vars.x${i} && '${i}')`).join(' || ');
+  assert.equal(expression(`${branches} || 'last'`, scope), unresolved);
 });

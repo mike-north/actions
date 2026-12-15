@@ -818,3 +818,17 @@ test('dispatch computed input indexes enumerate choices without expanding unrela
   assert.ok(ordinary.violations.some(f => f.class === 'self-hosted'));
   assert.ok(!ordinary.violations.some(f => /expansion limit/.test(f.message)));
 });
+
+test('finite runner possibilities cannot be excused when all are forbidden', async () => {
+  for (const declaration of [
+    "${{ vars.BIG && 'self-hosted-big' || 'self-hosted' }}",
+    "${{ (vars.X && 'self-hosted') || 'self-hosted' }}",
+    "[ubuntu-latest, \"${{ vars.X && 'self-hosted-big' || 'self-hosted' }}\"]",
+    "{group: \"${{ vars.X && 'large' || 'small' }}\"}",
+  ]) {
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on: push\njobs:\n  test:\n    runs-on: ${declaration}\n`, allowUnresolved: ['main.yml:test'] });
+    assert.ok(result.violations.some(f => f.reason === 'runner'), declaration);
+  }
+  const mixed = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => "on: push\njobs:\n  test:\n    runs-on: ${{ vars.X && 'ubuntu-latest' || 'self-hosted' }}\n", allowUnresolved: ['main.yml:test'] });
+  assert.ok(mixed.warnings.some(f => f.reason === 'unresolved-runner'));
+});

@@ -74,7 +74,23 @@ type Scope = { inputs: unknown; matrix: unknown };
 
 const knownTruthy = Symbol('knownTruthy');
 const knownFalsy = Symbol('knownFalsy');
-const uncertainValue = (value: unknown): boolean => value === unresolved || value === knownTruthy || value === knownFalsy;
+class Possibilities {
+  constructor(readonly values: unknown[]) {}
+}
+export const possibleValues = (value: unknown): readonly unknown[] | undefined => value instanceof Possibilities ? value.values : undefined;
+const uncertainValue = (value: unknown): boolean => value === unresolved || value === knownTruthy || value === knownFalsy || value instanceof Possibilities;
+
+function possibilities(values: unknown[]): unknown {
+  const unique = [...new Set(values.flatMap(value => value instanceof Possibilities ? value.values : [value]))];
+  return unique.length > 16 ? unresolved : unique.length === 1 ? unique[0] : new Possibilities(unique);
+}
+
+/** Converts each possible value; the result is unresolved unless every conversion is certain. */
+export function mapPossible(value: unknown, convert: (value: unknown) => unknown): unknown {
+  if (!(value instanceof Possibilities)) return convert(value);
+  const converted = value.values.map(convert);
+  return converted.some(hasUnresolved) ? unresolved : possibilities(converted);
+}
 
 // Retain precision information until an operation actually needs the number as text.
 class NumberWithUncertainText {
@@ -84,6 +100,10 @@ class NumberWithUncertainText {
 const unwrapNumber = (value: unknown): unknown => value instanceof NumberWithUncertainText ? value.value : value;
 
 function truthiness(value: unknown): boolean | typeof unresolved {
+  if (value instanceof Possibilities) {
+    const truths = value.values.map(truthiness);
+    return truths.every(v => v === true) ? true : truths.every(v => v === false) ? false : unresolved;
+  }
   if (value === knownTruthy) return true;
   if (value === knownFalsy) return false;
   if (value === unresolved) return unresolved;
@@ -342,15 +362,22 @@ function evaluateExpression(source: string, scope: Scope, charge: (amount: numbe
       const truth = truthiness(value);
       const rhs = operand(evaluate && truth !== stop);
       if (!evaluate || truth === stop) continue;
-      if (truth !== unresolved) value = rhs;
-      else value = truthiness(rhs) === stop ? marker : unresolved;
+      const branches = value instanceof Possibilities ? value.values : [value];
+      value = possibilities(branches.flatMap(branch => {
+        const branchTruth = truthiness(branch);
+        if (branchTruth === stop) return [branch];
+        if (branchTruth !== unresolved) return [rhs];
+        return [marker, rhs];
+      }));
     }
     return value;
   };
   const and = (evaluate: boolean): unknown => logical(equality, '&&', false, knownFalsy, evaluate);
   const or = (evaluate: boolean): unknown => logical(and, '||', true, knownTruthy, evaluate);
   const result = or(true);
-  return invalid || pos !== parts.length || uncertainValue(result) ? unresolved : result;
+  if (invalid || pos !== parts.length) return unresolved;
+  if (result instanceof Possibilities) return result.values.some(value => hasUnresolved(value) || value instanceof NumberWithUncertainText) ? unresolved : result;
+  return uncertainValue(result) ? unresolved : result;
 }
 
 export function resolve(value: unknown, scope: Scope, preserve = false, charge: (amount: number) => void = () => {}, depth = 0): unknown {
@@ -415,5 +442,5 @@ export function resolve(value: unknown, scope: Scope, preserve = false, charge: 
 }
 
 export function hasUnresolved(value: unknown): boolean {
-  return value === unresolved || isPartial(value) || Array.isArray(value) && value.some(hasUnresolved) || value !== null && typeof value === 'object' && Object.values(value).some(hasUnresolved);
+  return uncertainValue(value) || isPartial(value) || Array.isArray(value) && value.some(hasUnresolved) || value !== null && typeof value === 'object' && Object.values(value).some(hasUnresolved);
 }

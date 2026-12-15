@@ -1,6 +1,6 @@
 import { LineCounter, isAlias, isMap, isScalar, isSeq, parseDocument } from 'yaml';
 import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from './classify.js';
-import { asciiKey, isPartial, partialPrefix, resolve, unresolved } from './expressions.js';
+import { asciiKey, hasUnresolved, isPartial, mapPossible, partialPrefix, possibleValues, resolve, unresolved } from './expressions.js';
 import { expandMatrix, validMatrixStructure } from './matrix.js';
 import { validateYaml } from './yaml-validation.js';
 import { isCommit, validRequest } from './references.js';
@@ -21,26 +21,42 @@ export interface LintOptions {
 export type FindingReason = 'runner' | 'unresolved-runner' | 'remote-unavailable' | 'remote-unreadable' | 'remote-limit' | 'unresolved-inputs' | 'invalid' | 'sha-pin' | 'stale-exception';
 export interface Finding { source: { file: string; line: number }; reason: FindingReason; file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
 export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: Finding[] }
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) && !possibleValues(v);
 const refKey = (ref: string) => isCommit(ref) ? ref.toLowerCase() : ref;
 const remoteKey = (remote: RemoteRequest) => `${remote.owner.toLowerCase()}/${remote.repo.toLowerCase()}/${remote.path}@${refKey(remote.ref)}`;
-const validInput = (value: unknown) => value === unresolved || isPartial(value) || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
+const validInput = (value: unknown) => value === unresolved || !!possibleValues(value) || isPartial(value) || typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean';
 function validRunner(value: unknown): boolean {
-  const scalar = (v: unknown) => v === unresolved || isPartial(v) || typeof v === 'string' && !!v.trim();
+  const scalar = (v: unknown) => v === unresolved || !!possibleValues(v) || isPartial(v) || typeof v === 'string' && !!v.trim();
   const labels = (v: unknown) => scalar(v) || Array.isArray(v) && v.every(scalar);
   return labels(value) || record(value) && Object.keys(value).every(k => k === 'group' || k === 'labels') && (!Object.hasOwn(value, 'group') || scalar(value.group)) && (!Object.hasOwn(value, 'labels') || labels(value.labels));
 }
 function runnerValue(value: unknown): unknown {
+  if (possibleValues(value)) return `possible values: ${JSON.stringify(possibleValues(value))}`;
   if (value === unresolved) return '${{ unresolved }}';
   if (isPartial(value)) return `${partialPrefix(value)}\${{ unresolved }}`;
   if (Array.isArray(value)) return value.map(runnerValue);
   if (record(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, runnerValue(item)]));
   return value;
 }
-function hasUnresolved(value: unknown): boolean {
-  return value === unresolved || isPartial(value) || Array.isArray(value) && value.some(hasUnresolved) || record(value) && Object.values(value).some(hasUnresolved);
+function containsPossibilities(value: unknown): boolean {
+  return !!possibleValues(value) || (Array.isArray(value) ? value.some(containsPossibilities) : record(value) && Object.values(value).some(containsPossibilities));
 }
-function couldBeAllowed(value: unknown, visibility: Visibility, options?: ClassifyOptions): boolean {
+function couldBeAllowed(value: unknown, visibility: Visibility, options?: ClassifyOptions, budget = { remaining: 256 }): boolean {
+  if (--budget.remaining < 0) return true;
+  const choices = possibleValues(value);
+  if (choices) return choices.some(choice => couldBeAllowed(choice, visibility, options, budget));
+  if (Array.isArray(value)) {
+    const index = value.findIndex(item => possibleValues(item));
+    if (index >= 0) return possibleValues(value[index])!.some(choice => couldBeAllowed(value.map((item, i) => i === index ? choice : item), visibility, options, budget));
+  }
+  if (record(value)) {
+    const key = Object.keys(value).find(k => possibleValues(value[k]) || Array.isArray(value[k]) && (value[k] as unknown[]).some(item => possibleValues(item)));
+    if (key) {
+      const item = value[key];
+      const variants = possibleValues(item) ?? (item as unknown[]).flatMap((entry, i, list) => possibleValues(entry)?.map(choice => list.map((v, j) => i === j ? choice : v)) ?? []);
+      return variants.some(choice => couldBeAllowed({ ...value, [key]: choice }, visibility, options, budget));
+    }
+  }
   if (value === unresolved) return true;
   const mapping = record(value) && !isPartial(value) ? value : undefined;
   const labels = mapping ? mapping.labels : value;
@@ -61,6 +77,7 @@ function couldBeAllowed(value: unknown, visibility: Visibility, options?: Classi
   return classify(withoutUnknownGroup, options).class === 'self-hosted';
 }
 function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
+  if (possibleValues(value)) return mapPossible(value, choice => inputValue(type, choice, dispatch));
   if (!dispatch && type !== 'string' && type !== 'number' && type !== 'boolean') return unresolved;
   if (type === 'string' || type === 'choice' || type === 'environment') {
     if (isPartial(value)) return value;
@@ -276,7 +293,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       const expansion = expandMatrix(strategy.matrix, inputs, charge);
       if (expansion.status !== 'ok') { problem(file, workflow.lines.get(`${id}:strategy`) ?? line, jobChain, expansion.status === 'limit' ? 'Matrix expansion limit exceeded' : 'Invalid matrix declaration'); continue; }
       const rows = expansion.rows;
-      const providedRows = !hasRuns ? rows.map(matrix => { const value = raw.with === undefined ? {} : resolve(raw.with, { inputs, matrix }, false, charge); return isPartial(value) ? unresolved : value; }) : [];
+      const providedRows = !hasRuns ? rows.map(matrix => { const value = raw.with === undefined ? {} : resolve(raw.with, { inputs, matrix }, false, charge); return isPartial(value) || possibleValues(value) ? unresolved : value; }) : [];
       const invalidInputs = providedRows.map(provided => provided !== unresolved && (!record(provided) || Object.keys(provided).some(key => !asciiKey(key)) || Object.values(provided).some(value => !validInput(value))));
       if (invalidInputs.some(Boolean)) problem(file, workflow.lines.get(`${id}:with`) ?? line, jobChain, 'Invalid reusable workflow inputs');
       for (const [rowIndex, matrix] of rows.entries()) {
@@ -291,7 +308,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           if (!validRunner(value)) { problem(file, workflow.lines.get(`${id}:runs-on`) ?? line, jobChain, 'Invalid runs-on declaration'); continue; }
           const whollyUnresolved = value === unresolved;
           const resolved = whollyUnresolved ? raw['runs-on'] : runnerValue(value);
-          const runner = whollyUnresolved ? { class: 'unknown' as const } : classify(resolved, options.classifyOptions);
+          const runner = whollyUnresolved || hasUnresolved(value) && containsPossibilities(value) ? { class: 'unknown' as const } : classify(resolved, options.classifyOptions);
           const at = workflow.lines.get(`${id}:runs-on`) ?? line;
           const display = resolved === undefined ? 'undefined' : JSON.stringify(resolved);
           const description = whollyUnresolved ? 'runs-on is unresolved' : runner.class === 'unknown' ? 'runner is unknown' : `${runner.class === 'github-hosted' ? 'GitHub-hosted' : 'self-hosted'} runner in a ${options.visibility} repo`;
