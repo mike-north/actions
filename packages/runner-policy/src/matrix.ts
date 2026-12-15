@@ -23,20 +23,46 @@ function safeKeys(value: unknown): boolean {
   return !record(value) || Object.entries(value).every(([key, v]) => asciiKey(key) && safeKeys(v));
 }
 
-export function matrices(raw: unknown, inputs: unknown, charge: (amount: number) => void = () => {}): unknown[] {
-  if (raw === undefined) return [{}];
+// Expressions are wildcards only at the position where they occur.
+export function validMatrixStructure(raw: unknown): boolean {
+  const wildcard = (v: unknown) => typeof v === 'string' && v.includes('${{');
+  if (raw === undefined || wildcard(raw)) return true;
+  if (!record(raw) || !safeKeys(raw)) return false;
+  const matrix = normalize(raw);
+  if (!matrix) return false;
+  return Object.entries(matrix).every(([key, value]) => {
+    if (wildcard(value)) return true;
+    if (!Array.isArray(value)) return false;
+    if (key !== 'include' && key !== 'exclude') return true;
+    return value.every(item => wildcard(item) || record(item) && !!normalize(item));
+  });
+}
+
+export type MatrixResult = { status: 'ok'; rows: unknown[]; remainder?: unknown } | { status: 'invalid' } | { status: 'limit' };
+
+export function expandMatrix(raw: unknown, inputs: unknown, charge: (amount: number) => void = () => {}): MatrixResult {
+  try { return expand(raw, inputs, charge); } catch (error) {
+    if (error instanceof Error && error.message === 'matrix expansion limit') return { status: 'limit' };
+    throw error;
+  }
+}
+function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void): MatrixResult {
+  if (raw === undefined) return { status: 'ok', rows: [{}] };
   const resolved = resolve(raw, { inputs, matrix: unresolved }, false, charge);
-  if (!record(resolved) || !safeKeys(resolved)) return [unresolved];
+  if (resolved === unresolved) return { status: 'ok', rows: [], remainder: unresolved };
+  if (!record(resolved) || !safeKeys(resolved)) return { status: 'invalid' };
   const matrix = normalize(resolved);
-  if (!matrix) return [unresolved];
+  if (!matrix) return { status: 'invalid' };
   const { include = [], exclude = [], ...axes } = matrix;
-  if (!Array.isArray(include) || !include.every(record) || !Array.isArray(exclude) || !exclude.every(record) || Object.values(axes).some(v => v !== unresolved && !Array.isArray(v))) return [unresolved];
-  const additions = include.map(normalize);
-  const exclusions = exclude.map(normalize);
-  if (additions.some(v => !v) || exclusions.some(v => !v)) return [unresolved];
+  if (include !== unresolved && (!Array.isArray(include) || !include.every(v => v === unresolved || record(v))) || exclude !== unresolved && (!Array.isArray(exclude) || !exclude.every(v => v === unresolved || record(v))) || Object.values(axes).some(v => v !== unresolved && !Array.isArray(v))) return { status: 'invalid' };
+  const unknownInclude = include === unresolved || (Array.isArray(include) && include.includes(unresolved));
+  const unknownExclude = exclude === unresolved || (Array.isArray(exclude) && exclude.includes(unresolved));
+  const additions = (Array.isArray(include) ? include.filter(record) : []).map(normalize);
+  const exclusions = (Array.isArray(exclude) ? exclude.filter(record) : []).map(normalize);
+  if (additions.some(v => !v) || exclusions.some(v => !v)) return { status: 'invalid' };
   const included = additions as Record<string, unknown>[];
   const excluded = exclusions as Record<string, unknown>[];
-  let uncertain = false;
+  let uncertain = unknownInclude || unknownExclude;
   const affected = new Set<string>();
   const compare = (a: unknown, b: unknown): boolean | undefined => hasUnresolved(a) || hasUnresolved(b) ? undefined : equal(a, b);
   const match = (item: Record<string, unknown>, entry: Record<string, unknown>, include: boolean): boolean | undefined => {
@@ -68,7 +94,7 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
         if (matches === true) return;
         if (matches === undefined) { mark(entry); return; }
       }
-      combinations.push(item);
+      if (!unknownExclude) combinations.push(item);
       if (combinations.length > 256) exceeded = true;
       return;
     }
@@ -105,12 +131,22 @@ export function matrices(raw: unknown, inputs: unknown, charge: (amount: number)
     }
     if (combinations.length > 256) throw new Error('matrix expansion limit');
   }
-  if (uncertain) {
+  let remainder: unknown;
+  if (uncertain && (unknownInclude || unknownExclude)) remainder = unresolved;
+  else if (uncertain) {
     const keys = new Set([...Object.keys(axes), ...included.flatMap(entry => Object.keys(entry))]);
-    combinations.unshift(Object.fromEntries([...keys].map(key => {
+    remainder = Object.fromEntries([...keys].map(key => {
       const values = combinations.length ? combinations.map(row => row[key]) : Array.isArray(axes[key]) ? axes[key] as unknown[] : [];
       return [key, affected.has(key) || !values.length || values.some(value => !equal(value, values[0])) ? unresolved : values[0]];
-    })));
+    }));
   }
-  return combinations.length ? combinations : [unresolved];
+  return { status: 'ok', rows: combinations, ...(uncertain ? { remainder } : combinations.length ? {} : { remainder: unresolved }) };
+}
+
+// Compatibility helper for callers that need the flattened expansion.
+export function matrices(raw: unknown, inputs: unknown, charge?: (amount: number) => void): unknown[] {
+  const result = expandMatrix(raw, inputs, charge);
+  if (result.status === 'limit') throw new Error('matrix expansion limit');
+  if (result.status === 'invalid') return [unresolved];
+  return [...('remainder' in result ? [result.remainder] : []), ...result.rows];
 }

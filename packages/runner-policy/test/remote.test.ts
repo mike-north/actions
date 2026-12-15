@@ -61,6 +61,7 @@ test('annotations escape commands and properties', () => {
 test('reader resolves refs, permits only verified redirects, and classifies responses', async () => {
   const calls: { url: string; accept: string | null; authorization: string | null }[] = [];
   const reader = createGitHubReader({ token: 'secret', fetch: async (input, init) => {
+    assert.equal(init?.redirect, 'manual');
     const url = String(input);
     calls.push({ url, accept: new Headers(init?.headers).get('accept'), authorization: new Headers(init?.headers).get('authorization') });
     if (url.includes('/commits/tags/')) return new Response(sha);
@@ -289,6 +290,7 @@ test('missing refs and repositories follow GitHub lookup statuses without cachin
 test('renamed repository redirects preserve commit and contents paths, query, and credentials', async () => {
   const calls: string[] = [];
   const reader = createGitHubReader({ token: 'secret', fetch: async (input, init) => {
+    assert.equal(init?.redirect, 'manual');
     const url = new URL(String(input));
     calls.push(url.href);
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer secret');
@@ -299,4 +301,34 @@ test('renamed repository redirects preserve commit and contents paths, query, an
   assert.equal(calls.length, 4);
   assert.match(calls[1]!, /repositories\/123\/commits\/tags\/main$/);
   assert.match(calls[3]!, new RegExp(`repositories/123/contents/x\\?ref=${sha}$`));
+});
+
+test('structural errors and certain matrix rows survive uncertainty and unavailable readers', async () => {
+  const opts = { visibility: 'public' as const, entryFiles: [main], allowUnresolved: ['main.yml:call'], requireShaPins: 'off' as const, unavailable: 'warn' as const };
+  const run = (text: string, readRemote?: Parameters<typeof lint>[0]['readRemote']) => lint({ ...opts, readFile: async () => text, readRemote });
+  const matrix = (value: string) => `on: push\njobs:\n  call:\n    strategy:\n      matrix: ${value}\n    runs-on: \${{ matrix.runner }}\n`;
+  const included = await run(matrix('{runner: [self-hosted], include: "${{ vars.EXTRA }}"}'));
+  assert.ok(included.violations.some(f => f.runsOn === 'self-hosted'));
+  assert.ok(included.warnings.some(f => f.reason === 'unresolved-runner'));
+  for (const value of ['{runner: self-hosted}', '{runner: [{bogus: "${{ vars.X }}"}]}']) {
+    assert.ok((await run(matrix(value))).violations.some(f => f.reason === 'invalid'), value);
+  }
+  let calls = 0;
+  const malformed = await run(`${entry()}    with: [bad]\n`, async () => { calls++; return { status: 'unavailable' }; });
+  assert.ok(malformed.violations.some(f => f.reason === 'invalid'));
+  assert.equal(calls, 0);
+});
+
+test('SHA case is normalized before cycle checks and local actions are not remote pins', async () => {
+  let calls = 0;
+  const upper = sha.toUpperCase();
+  const ref = `Acme/Repo/.github/workflows/a.yml@${upper}`;
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(ref), readRemote: async () => {
+    calls++;
+    return calls === 1 ? { status: 'found', commit: sha, text: entry(`Acme/Repo/.github/workflows/a.yml@${sha}`).replace('on: push', 'on: workflow_call') } : { status: 'unavailable' };
+  }, allowUnresolved: ['main.yml:call'], unavailable: 'warn', requireShaPins: 'off' });
+  assert.ok(result.violations.some(f => /cycle/.test(f.message)));
+  assert.equal(calls, 1);
+  const pins = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => 'on: push\njobs:\n  call:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ./tools/setup@local\n      - uses: $/tools/setup@local\n      - uses: docker://image@tag\n', requireShaPins: 'error' });
+  assert.ok(!pins.violations.some(f => f.reason === 'sha-pin'));
 });

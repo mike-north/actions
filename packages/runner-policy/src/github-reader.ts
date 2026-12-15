@@ -69,7 +69,7 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
     try {
       const operation = async (): Promise<RemoteResult> => {
         const repo = `/repos/${encodeURIComponent(request.owner)}/${encodeURIComponent(request.repo)}`;
-        let commit = request.ref;
+        let commit = isCommit(request.ref) ? request.ref.toLowerCase() : request.ref;
         if (!isCommit(commit)) {
           const key = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}@${request.ref}`;
           let pending = commits.get(key);
@@ -84,7 +84,7 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
           }
           const resolved = await pending;
           if (resolved.status !== 'found') return resolved;
-          commit = resolved.text.trim();
+          commit = resolved.text.trim().toLowerCase();
           if (!isCommit(commit)) return { status: 'not-found' };
         }
         const content = await read(`${repo}/contents/${request.path.split('/').map(encodeURIComponent).join('/')}`, `?ref=${encodeURIComponent(commit)}`, 'application/vnd.github.raw+json', controller.signal);
