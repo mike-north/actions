@@ -14,6 +14,8 @@ for the settings this public repo depends on.
 
 ## runner-policy
 
+To adopt it in a private repo, follow [Set up a private repo](docs/private-repo-setup.md). The rest of this section is reference.
+
 Use the action as a step with `contents: read` permission:
 
 ```yaml
