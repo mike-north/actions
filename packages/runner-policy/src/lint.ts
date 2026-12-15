@@ -144,25 +144,29 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       return [key, inputValue(type, resolved, dispatch)];
     }));
   }
-  function contexts(on: unknown, events: string[], file: string, jobs: Record<string, unknown>): (Record<string, unknown> | typeof unresolved)[] {
+  function contexts(on: unknown, events: string[], file: string, workflow: Workflow, id: string, job: unknown, inputValues: Map<string, unknown[]>): (Record<string, unknown> | typeof unresolved)[] {
     const all: (Record<string, unknown> | typeof unresolved)[] = [];
     if (events.includes('workflow_dispatch')) {
       const dispatch = record(on) && record(on.workflow_dispatch) ? on.workflow_dispatch : {};
       const defs = record(dispatch.inputs) ? dispatch.inputs : {};
-      const relevant = JSON.stringify(Object.values(jobs).filter(record).map(job => [job['runs-on'], job.strategy, job.uses, job.with])).toLowerCase();
+      const relevant = JSON.stringify(record(job) ? [job['runs-on'], job.strategy, job.uses, job.with] : []).toLowerCase();
       let variants: Record<string, unknown>[] = [{}];
       for (const [key, raw] of Object.entries(defs)) {
         if (!relevant.includes(key.toLowerCase())) {
           variants = variants.map(v => ({ ...v, [key]: unresolved }));
           continue;
         }
-        const def = record(raw) ? raw : {};
-        const fallback = defaults({ [key]: def }, true)[key];
-        const values = def.type === 'boolean' ? [true, false] : def.type === 'number' && typeof fallback === 'number' ? [fallback, Object.hasOwn(def, 'default') ? String(fallback) : ''] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => inputValue(def.type, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge), true)) : [fallback];
-        if (Object.hasOwn(def, 'default') && !values.includes(fallback)) values.push(fallback);
-        const uniqueValues = [...new Set(values)];
+        let uniqueValues = inputValues.get(key);
+        if (!uniqueValues) {
+          const def = record(raw) ? raw : {};
+          const fallback = defaults({ [key]: def }, true)[key];
+          const values = def.type === 'boolean' ? [true, false] : def.type === 'number' && typeof fallback === 'number' ? [fallback, Object.hasOwn(def, 'default') ? String(fallback) : ''] : def.type === 'choice' && Array.isArray(def.options) && def.options.length ? def.options.map(value => inputValue(def.type, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge), true)) : [fallback];
+          if (Object.hasOwn(def, 'default') && !values.includes(fallback)) values.push(fallback);
+          uniqueValues = [...new Set(values)];
+          inputValues.set(key, uniqueValues);
+        }
         if (variants.length * uniqueValues.length > 256) {
-          problem(file, 1, [], 'Workflow dispatch expansion limit exceeded');
+          problem(file, workflow.lines.get(id) ?? 1, [`job "${id}"`], 'Workflow dispatch expansion limit exceeded');
           all.push(unresolved);
           variants = [];
           break;
@@ -171,7 +175,6 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       }
       all.push(...variants);
     }
-    if (events.some(e => e !== 'workflow_call' && e !== 'workflow_dispatch')) all.push({});
     return all;
   }
   function validJob(file: string, workflow: Workflow, id: string, raw: unknown, chain: string[]): raw is Record<string, unknown> {
@@ -184,10 +187,11 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     }
     return true;
   }
-  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[]) {
+  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string) {
     const jobs = workflow.data.jobs;
     if (!record(jobs) || !Object.keys(jobs).length) { problem(file, 1, chain, 'Workflow has missing or empty jobs'); return; }
     for (const [id, raw] of Object.entries(jobs)) {
+      if (entryJob !== undefined && id !== entryJob) continue;
       const jobChain = [...chain, `job "${id}"`];
       const line = workflow.lines.get(id) ?? 1;
       if (!validJob(file, workflow, id, raw, jobChain)) continue;
@@ -256,16 +260,20 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (!events) { problem(file, 1, [], 'Workflow has missing or invalid on'); continue; }
     // Validate jobs even for uncalled reusable workflows.
     if (!record(workflow.data.jobs) || !Object.keys(workflow.data.jobs).length) { problem(file, 1, [], 'Workflow has missing or empty jobs'); continue; }
-    let variants: (Record<string, unknown> | typeof unresolved)[];
-    try { variants = contexts(workflow.data.on, events, file, workflow.data.jobs); }
-    catch { problem(file, 1, [], 'Workflow evaluation limit exceeded or invalid data'); continue; }
-    if (!variants.length) {
+    if (!events.some(e => e !== 'workflow_call')) {
       for (const [id, raw] of Object.entries(workflow.data.jobs)) {
         validJob(file, workflow, id, raw, [`job "${id}"`]);
       }
     }
-    for (const context of variants) {
-      try { await visit(file, workflow, context, [], [file]); }
+    const inputValues = new Map<string, unknown[]>();
+    if (events.includes('workflow_dispatch')) for (const [id, job] of Object.entries(workflow.data.jobs)) {
+      let variants: (Record<string, unknown> | typeof unresolved)[];
+      try { variants = contexts(workflow.data.on, events, file, workflow, id, job, inputValues); }
+      catch { problem(file, workflow.lines.get(id) ?? 1, [`job "${id}"`], 'Workflow evaluation limit exceeded or invalid data'); continue; }
+      for (const context of variants) await visit(file, workflow, context, [], [file], id);
+    }
+    if (events.some(e => e !== 'workflow_call' && e !== 'workflow_dispatch')) {
+      try { await visit(file, workflow, {}, [], [file]); }
       catch { problem(file, 1, [], 'Workflow contains invalid or excessively complex data'); }
     }
   }

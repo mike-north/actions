@@ -27,8 +27,8 @@ test('dispatch and push contexts, unresolved labels, and deduplication', async (
   assert.deepEqual(locations(privateResult.warnings), [{ file: main, line: 14, chain: ['job "labels"'] }]);
   const publicResult = await lintDirectory(fixture('events'), { visibility: 'public' });
   assert.deepEqual(locations(publicResult.violations), [
-    { file: main, line: 14, chain: ['job "labels"'] },
     { file: main, line: 12, chain: ['job "test"'] },
+    { file: main, line: 14, chain: ['job "labels"'] },
   ]);
 });
 
@@ -138,7 +138,48 @@ test('dispatch overflow reports a limit and retains the push context', async () 
   const references = Array.from({ length: 9 }, (_, i) => `inputs.flag${i}`).join(' || ');
   const result = await lintText(`on:\n  push:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n  ci:\n    runs-on: \${{ ${references} || 'self-hosted' }}\n`);
   assert.ok(result.violations.some(v => /dispatch expansion limit/.test(v.message)));
+  assert.deepEqual(locations(result.violations.filter(v => /dispatch expansion limit/.test(v.message))), [{ file: main, line: 15, chain: ['job "ci"'] }]);
   assert.ok(result.violations.some(v => v.runsOn === 'self-hosted' && v.chain[0] === 'job "ci"'));
+});
+
+test('dispatch choices are expanded independently for each entry job', async () => {
+  const names = ['build', 'test', 'package'];
+  const choices = 'ubuntu-latest, ubuntu-24.04, ubuntu-22.04, windows-latest, windows-2022, macos-latest, macos-15';
+  const inputs = names.map(name => `      ${name}_runner: {type: choice, options: [${choices}]}`).join('\n');
+  const jobs = names.map(name => `  ${name}:\n    runs-on: \${{ inputs.${name}_runner }}`).join('\n');
+  const result = await lintText(`on:\n  workflow_dispatch:\n    inputs:\n${inputs}\njobs:\n${jobs}\n`);
+  assert.equal(result.violations.length, 0);
+  for (const name of names) assert.equal(result.jobs.filter(job => job.chain[0] === `job "${name}"`).length, 7);
+});
+
+test('dispatch retains input correlations within a job matrix and reusable call', async () => {
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async file => ({
+    [main]: `on:
+  workflow_dispatch:
+    inputs:
+      runner: {type: choice, options: [ubuntu-latest, windows-latest]}
+      enabled: {type: boolean}
+jobs:
+  call:
+    strategy:
+      matrix:
+        runner: ["\${{ inputs.runner }}"]
+    uses: ./.github/workflows/reuse.yml
+    with:
+      runner: \${{ inputs.enabled && matrix.runner || 'self-hosted' }}
+`,
+    '.github/workflows/reuse.yml': `on:
+  workflow_call:
+    inputs:
+      runner: {type: string}
+jobs:
+  test:
+    runs-on: \${{ inputs.runner }}
+`,
+  })[file] });
+  assert.deepEqual(new Set(result.jobs.map(job => job.runsOn)), new Set(['ubuntu-latest', 'windows-latest', 'self-hosted']));
+  assert.equal(result.violations.length, 1);
+  assert.equal(result.violations[0]?.runsOn, 'self-hosted');
 });
 
 test('dispatch expands only referenced inputs and deduplicates choices', async () => {
