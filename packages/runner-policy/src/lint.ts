@@ -42,7 +42,7 @@ function hasUnresolved(value: unknown): boolean {
 function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   if (!dispatch && type !== 'string' && type !== 'number' && type !== 'boolean') return unresolved;
   if (type === 'string' || type === 'choice' || type === 'environment') {
-    return typeof value === 'string' ? value : typeof value === 'boolean' || typeof value === 'number' && Number.isSafeInteger(value) && !Object.is(value, -0) ? String(value) : unresolved;
+    return typeof value === 'string' ? value : typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) && Math.abs(value) < 1e15 && !Object.is(value, -0) ? String(value) : unresolved;
   }
   return (type === 'number' && typeof value === 'number' || type === 'boolean' && typeof value === 'boolean') ? value : unresolved;
 }
@@ -214,6 +214,9 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, chain, 'Job must have exactly one of runs-on or uses');
       return false;
     }
+    if (!hasRuns && Object.keys(raw).some(key => !['name', 'uses', 'with', 'secrets', 'strategy', 'needs', 'if', 'concurrency', 'permissions'].includes(key))) {
+      problem(file, line, chain, 'Invalid reusable workflow job field'); return false;
+    }
     if (hasRuns && !validRunner(raw['runs-on'])) { problem(file, workflow.lines.get(`${id}:runs-on`) ?? line, chain, 'Invalid runs-on declaration'); return false; }
     if (raw.with !== undefined) {
       const provided = raw.with;
@@ -223,7 +226,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (record(raw.strategy) && !validMatrixStructure(raw.strategy.matrix)) { problem(file, workflow.lines.get(`${id}:strategy`) ?? line, chain, 'Invalid matrix declaration'); return false; }
     return true;
   }
-  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string, remote?: RemoteRequest) {
+  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string, remote?: RemoteRequest, possiblyExcluded = false) {
     const jobs = workflow.data.jobs;
     if (!record(jobs) || !Object.keys(jobs).length) { problem(file, 1, chain, 'Workflow has missing or empty jobs'); return; }
     const parentJobs = checkedJobs;
@@ -239,11 +242,13 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       try {
       const expansion = expandMatrix(strategy.matrix, inputs, charge);
       if (expansion.status !== 'ok') { problem(file, workflow.lines.get(`${id}:strategy`) ?? line, jobChain, expansion.status === 'limit' ? 'Matrix expansion limit exceeded' : 'Invalid matrix declaration'); continue; }
-      const rows = [...('remainder' in expansion ? [expansion.remainder] : []), ...expansion.rows];
+      const rows = [...('remainder' in expansion ? [expansion.remainder] : []), ...expansion.rows, ...(expansion.possibleRows ?? [])];
+      const possibleStart = rows.length - (expansion.possibleRows?.length ?? 0);
       const providedRows = !hasRuns ? rows.map(matrix => raw.with === undefined ? {} : resolve(raw.with, { inputs, matrix }, false, charge)) : [];
       const invalidInputs = providedRows.map(provided => provided !== unresolved && (!record(provided) || Object.keys(provided).some(key => !asciiKey(key)) || Object.values(provided).some(value => !validInput(value))));
       if (invalidInputs.some(Boolean)) problem(file, workflow.lines.get(`${id}:with`) ?? line, jobChain, 'Invalid reusable workflow inputs');
       for (const [rowIndex, matrix] of rows.entries()) {
+        const possible = possiblyExcluded || rowIndex >= possibleStart;
         if (++work > 10000) {
           if (!capped) { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded'); capped = true; }
           return;
@@ -259,7 +264,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const at = workflow.lines.get(`${id}:runs-on`) ?? line;
           const display = resolved === undefined ? 'undefined' : JSON.stringify(resolved);
           const description = whollyUnresolved ? 'runs-on is unresolved' : runner.class === 'unknown' ? 'runner is unknown' : `${runner.class === 'github-hosted' ? 'GitHub-hosted' : 'self-hosted'} runner in a ${options.visibility} repo`;
-          const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: runner.class === 'unknown' && hasUnresolved(value) && JSON.stringify(raw['runs-on'])?.includes('${{') ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
+          const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: possible || runner.class === 'unknown' && hasUnresolved(value) && JSON.stringify(raw['runs-on'])?.includes('${{') ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
           add(result.jobs, finding);
           if (!isClassAllowed(runner.class, options.visibility)) report(finding);
           if (runner.class === 'self-hosted' && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(' -> ')} has unknown self-hosted labels: ${runner.unknownLabels.join(', ')}` });
@@ -310,7 +315,6 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const events = triggers(callee.data.on);
         if (!events?.includes('workflow_call')) { problem(file, at, jobChain, `Reusable workflow ${uses} does not declare workflow_call`); continue; }
         const call = record(callee.data.on) && record(callee.data.on.workflow_call) ? callee.data.on.workflow_call : {};
-        if (provided === unresolved) problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid', undefined, 'unknown', 'unresolved-inputs');
         const suppliedValues: Record<string, unknown> = record(provided) ? provided : Object.fromEntries(Object.keys(record(call.inputs) ? call.inputs : {}).map(key => [key, unresolved]));
         if ([...Object.keys(suppliedValues), ...Object.keys(record(call.inputs) ? call.inputs : {})].some(key => !asciiKey(key))) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
         const supplied = new Set(Object.keys(suppliedValues).map(key => key.toLowerCase()));
@@ -321,14 +325,9 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const def = name === undefined ? undefined : declared[name];
           return [key, inputValue(record(def) ? def.type : undefined, value)];
         }));
-        for (const [key, value] of Object.entries(suppliedValues)) {
-          const name = Object.keys(declared).find(k => k.toLowerCase() === key.toLowerCase());
-          const def = name === undefined ? undefined : declared[name];
-          if (value !== unresolved && record(def) && ['string', 'number', 'boolean'].includes(String(def.type)) && inputValue(def.type, value) === unresolved) problem(file, workflow.lines.get(`${id}:with`) ?? line, jobChain, `Invalid input type for ${key}`);
-        }
         const savedSource = activeSource;
         if (target && !activeSource) activeSource = { file, line: at };
-        try { await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, identity === immutableIdentity ? identity : `${identity}|${immutableIdentity}`], undefined, immutableTarget); }
+        try { await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, identity === immutableIdentity ? identity : `${identity}|${immutableIdentity}`], undefined, immutableTarget, possible); }
         finally { activeSource = savedSource; }
       }
       } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }

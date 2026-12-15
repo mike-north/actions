@@ -41,7 +41,7 @@ export function validMatrixStructure(raw: unknown): boolean {
   });
 }
 
-export type MatrixResult = { status: 'ok'; rows: unknown[]; remainder?: unknown } | { status: 'invalid' } | { status: 'limit' };
+export type MatrixResult = { status: 'ok'; rows: unknown[]; possibleRows?: unknown[]; remainder?: unknown } | { status: 'invalid' } | { status: 'limit' };
 
 export function expandMatrix(raw: unknown, inputs: unknown, charge: (amount: number) => void = () => {}): MatrixResult {
   try { return expand(raw, inputs, charge); } catch (error) {
@@ -65,7 +65,7 @@ function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void)
   if (additions.some(v => !v) || exclusions.some(v => !v)) return { status: 'invalid' };
   const included = additions as Record<string, unknown>[];
   const excluded = exclusions as Record<string, unknown>[];
-  let uncertain = unknownInclude || unknownExclude;
+  let uncertain = unknownInclude;
   const affected = new Set<string>();
   const match = (item: Record<string, unknown>, entry: Record<string, unknown>, include: boolean): boolean | undefined => {
     let unknown = false;
@@ -83,21 +83,23 @@ function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void)
   };
   const axisEntries = Object.entries(axes).map(([key, values]) => [key, values === unresolved ? [unresolved] : values as unknown[]] as const);
   const combinations: Record<string, unknown>[] = [];
+  const possibleRows: Record<string, unknown>[] = [];
   let expansionWork = 0;
   let exceeded = false;
   function enumerate(index: number, item: Record<string, unknown>) {
     charge(1);
     if (exceeded || ++expansionWork > 10000) { exceeded = true; return; }
     if (index === axisEntries.length) {
+      let possible = unknownExclude;
       for (const entry of excluded) {
         charge(1);
         if (++expansionWork > 10000) { exceeded = true; return; }
         const matches = match(item, entry, false);
         if (matches === true) return;
-        if (matches === undefined) { mark(entry); return; }
+        if (matches === undefined) possible = true;
       }
-      if (!unknownExclude) combinations.push(item);
-      if (combinations.length > 256) exceeded = true;
+      (possible ? possibleRows : combinations).push(item);
+      if (combinations.length + possibleRows.length > 256) exceeded = true;
       return;
     }
     const [key, values] = axisEntries[index]!;
@@ -125,16 +127,30 @@ function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void)
         combinations[i] = { ...combinations[i], ...addition }; matched = true;
       }
     }
-    if (!matched && !maybeMatched) combinations.push({ ...addition });
+    const mayMatchExcluded = possibleRows.some(original => match(original, addition, true) !== false);
+    if (!matched && !maybeMatched && !mayMatchExcluded) combinations.push({ ...addition });
+    else if (!matched && mayMatchExcluded) possibleRows.push({ ...addition });
     if (hasUnresolved(addition)) {
       uncertain = true;
       for (const [key, value] of Object.entries(addition)) if (hasUnresolved(value)) affected.add(key);
       for (const key of Object.keys(axes)) if (!Object.hasOwn(addition, key)) affected.add(key);
     }
-    if (combinations.length > 256) throw new Error('matrix expansion limit');
+    if (combinations.length + possibleRows.length > 256) throw new Error('matrix expansion limit');
+  }
+  for (const [i, original] of possibleRows.entries()) {
+    for (const addition of included) {
+      charge(1);
+      if (++expansionWork > 10000) throw new Error('matrix expansion limit');
+      const matches = match(original, addition, true);
+      if (matches === true) possibleRows[i] = { ...possibleRows[i], ...addition };
+      else if (matches === undefined) {
+        mark(addition);
+        possibleRows[i] = { ...possibleRows[i], ...Object.fromEntries(Object.keys(addition).map(key => [key, unresolved])) };
+      }
+    }
   }
   let remainder: unknown;
-  if (uncertain && (unknownInclude || unknownExclude)) remainder = unresolved;
+  if (uncertain && unknownInclude) remainder = unresolved;
   else if (uncertain) {
     const keys = new Set([...Object.keys(axes), ...included.flatMap(entry => Object.keys(entry))]);
     remainder = Object.fromEntries([...keys].map(key => {
@@ -142,7 +158,7 @@ function expand(raw: unknown, inputs: unknown, charge: (amount: number) => void)
       return [key, affected.has(key) || !values.length || values.some(value => compare(value, values[0]) !== 'equal') ? unresolved : values[0]];
     }));
   }
-  return { status: 'ok', rows: combinations, ...(uncertain ? { remainder } : combinations.length ? {} : { remainder: unresolved }) };
+  return { status: 'ok', rows: combinations, ...(possibleRows.length ? { possibleRows } : {}), ...(uncertain ? { remainder } : combinations.length || possibleRows.length ? {} : { remainder: unresolved }) };
 }
 
 // Compatibility helper for callers that need the flattened expansion.
@@ -150,5 +166,5 @@ export function matrices(raw: unknown, inputs: unknown, charge?: (amount: number
   const result = expandMatrix(raw, inputs, charge);
   if (result.status === 'limit') throw new Error('matrix expansion limit');
   if (result.status === 'invalid') return [unresolved];
-  return [...('remainder' in result ? [result.remainder] : []), ...result.rows];
+  return [...('remainder' in result ? [result.remainder] : []), ...result.rows, ...(result.possibleRows ?? [])];
 }

@@ -296,7 +296,8 @@ test('whole unresolved axes preserve known runner combinations', async () => {
   assert.equal(dependent.violations[0]?.class, 'unknown');
   for (const kind of ['include', 'exclude']) {
     const matching = await lintText(`${base}        ${kind}: [{suite: unit}]\n    runs-on: \${{ matrix.os }}\n`);
-    assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    if (kind === 'include') assert.equal(matching.violations[0]?.class, 'unknown', kind);
+    else assert.equal(matching.violations.length, 0, kind);
   }
 });
 

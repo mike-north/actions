@@ -129,7 +129,8 @@ test('only unresolved expressions and inaccessible remote files are excused', as
   const unreadable = await run(entry(), async () => ({ status: 'not-found' }));
   assert.match(unreadable.warnings[0]!.message, /contents read.*allowed/);
   const input = await run(`${entry()}    with: \${{ vars.inputs }}\n`, async () => ({ status: 'found', commit: sha, text: reusable('ubuntu-latest') }));
-  assert.equal(input.warnings[0]?.reason, 'unresolved-inputs');
+  assert.equal(input.violations.length, 0);
+  assert.equal(input.warnings[0]?.reason, 'stale-exception');
   const badInput = await run(`${entry()}    with: [bad]\n`, async () => ({ status: 'found', commit: sha, text: reusable('ubuntu-latest') }));
   assert.equal(badInput.violations[0]?.reason, 'invalid');
   const yaml = await run(entry(), async () => ({ status: 'found', commit: sha, text: '- invalid' }));
@@ -140,7 +141,7 @@ test('unresolved whole inputs still visit every callee job without reporting unu
   const caller = `${entry()}    with: \${{ vars.INPUTS }}\n`;
   const callee = `on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  independent: {runs-on: self-hosted}\n  bad: {}\n  dependent: {runs-on: "\${{ inputs.runner }}"}\n`;
   const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => caller, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
-  assert.ok(result.warnings.some(f => f.reason === 'unresolved-inputs'));
+  assert.ok(!result.warnings.some(f => f.reason === 'unresolved-inputs'));
   assert.ok(result.warnings.some(f => f.reason === 'unresolved-runner'));
   assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
   assert.ok(result.violations.some(f => f.reason === 'invalid'));
@@ -153,7 +154,7 @@ test('uncertain matrix exclusions retain definite rows and expansion limits cann
   const run = (matrix: string) => lint({ visibility: 'public', entryFiles: [main], readFile: async () => `on: push\njobs:\n  call:\n    strategy:\n      matrix: ${matrix}\n    runs-on: \${{ matrix.runner }}\n`, allowUnresolved: ['main.yml:call'] });
   const result = await run('{runner: [self-hosted, ubuntu-latest], flavor: [a, b], exclude: [{runner: ubuntu-latest, flavor: "${{ vars.SKIP }}"}]}');
   assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
-  assert.ok(result.warnings.some(f => f.reason === 'unresolved-runner'));
+  assert.ok(!result.warnings.some(f => f.reason === 'unresolved-runner'));
   const limited = await run(`{runner: [self-hosted], flavor: [${Array.from({ length: 257 }, (_, i) => i).join(', ')}]}`);
   assert.ok(limited.violations.some(f => f.reason === 'invalid' && /limit/.test(f.message)));
 });
@@ -340,7 +341,7 @@ test('nested matrix mismatches override unresolved leaves', async () => {
   assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
 });
 
-test('malformed inputs and known type mismatches remain invalid', async () => {
+test('malformed inputs are invalid and scalar conversions can be unresolved', async () => {
   for (const response of [{ status: 'unavailable' } as const, { status: 'found', commit: sha, text: reusable('ubuntu-latest') } as const]) {
     let calls = 0;
     const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    with: {runner: ["\${{ vars.X }}"]}\n`, readRemote: async () => { calls++; return response; }, allowUnresolved: ['main.yml:call'], unavailable: 'warn', requireShaPins: 'off' });
@@ -349,20 +350,51 @@ test('malformed inputs and known type mismatches remain invalid', async () => {
   }
   const callee = 'on:\n  workflow_call:\n    inputs:\n      runner: {type: boolean}\njobs:\n  test: {runs-on: ubuntu-latest}\n';
   const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    with: {runner: nope}\n`, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
-  assert.ok(result.violations.some(f => f.reason === 'invalid'));
+  assert.equal(result.violations.length, 0);
 });
 
 test('symbolic and pinned calls share immutable workflow content', async () => {
+ for (const first of ['main', sha]) {
   let contents = 0;
   const reader = createGitHubReader({ fetch: async input => {
     if (String(input).includes('/commits/')) return new Response(sha);
     contents++;
     return contents === 1 ? new Response('on:\n  workflow_call:\n    inputs:\n      runner: {type: string}\njobs:\n  test: {runs-on: "${{ inputs.runner }}"}\n') : new Response(null, { status: 503 });
   } });
-  const text = `on: push\njobs:\n  one: {uses: Acme/Repo/.github/workflows/a.yml@main, with: {runner: ubuntu-latest}}\n  two: {uses: Acme/Repo/.github/workflows/a.yml@${sha}, with: {runner: self-hosted}}\n`;
+  const second = first === 'main' ? sha : 'main';
+  const text = `on: push\njobs:\n  one: {uses: Acme/Repo/.github/workflows/a.yml@${first}, with: {runner: ubuntu-latest}}\n  two: {uses: Acme/Repo/.github/workflows/a.yml@${second}, with: {runner: self-hosted}}\n`;
   const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text, readRemote: reader, unavailable: 'warn', requireShaPins: 'off' });
   assert.equal(contents, 1);
   assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
+ }
+});
+
+test('uncertain excludes preserve each potentially surviving runner', async () => {
+  const text = 'on: push\njobs:\n  call:\n    strategy:\n      matrix: {runner: [ubuntu-latest, self-hosted], flavor: [a, b], variant: [standard], exclude: [{flavor: a, variant: "${{ vars.SKIP }}"}, {runner: self-hosted, flavor: b}]}\n    runs-on: ${{ matrix.runner }}\n';
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text });
+  assert.ok(result.violations.some(f => f.reason === 'unresolved-runner' && f.runsOn === 'self-hosted'));
+  assert.ok(!result.violations.some(f => f.runsOn === 'ubuntu-latest'));
+});
+
+test('reusable job fields are checked before remote reads', async () => {
+  for (const field of ['steps: [{run: echo ok}]', 'environment: production', 'unexpected: true']) {
+    let calls = 0;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    ${field}\n`, readRemote: async () => { calls++; return { status: 'unavailable' }; }, unavailable: 'warn', allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+    assert.ok(result.violations.some(f => f.reason === 'invalid'), field);
+    assert.equal(calls, 0);
+  }
+  const fields = '    name: test\n    with: {}\n    secrets: inherit\n    strategy: {matrix: {os: [ubuntu]}}\n    needs: previous\n    if: true\n    concurrency: test\n    permissions: {}\n';
+  let calls = 0;
+  const allowed = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry() + fields, readRemote: async () => { calls++; return { status: 'unavailable' }; }, unavailable: 'warn', requireShaPins: 'off' });
+  assert.equal(allowed.violations.length, 0);
+  assert.equal(calls, 1);
+});
+
+test('numeric scalars convert to string inputs', async () => {
+  const callee = 'on:\n  workflow_call:\n    inputs:\n      go-version: {type: string}\njobs:\n  test: {runs-on: "ubuntu-${{ inputs.go-version }}"}\n';
+  const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => `${entry()}    with: {go-version: 1.17}\n`, readRemote: async () => ({ status: 'found', commit: sha, text: callee }), requireShaPins: 'off' });
+  assert.equal(result.violations.length, 0);
+  assert.ok(result.jobs.some(f => f.runsOn === 'ubuntu-1.17'));
 });
 
 test('recursive aliases are rejected and sibling annotations retain their source', async () => {

@@ -58,9 +58,10 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
     }
     return { status: 'not-found' };
   }
-  // Each lint run gets its own ref cache; standalone reads never retain resolutions.
+  // Each lint run gets its own ref and immutable-content caches; standalone reads retain neither.
   function session(): RemoteReader {
   const commits = new Map<string, Promise<ReadResult>>();
+  const contents = new Map<string, Promise<ReadResult | { status: 'try-heads' }>>();
   return async request => {
     if (!validRequest(request)) return { status: 'not-found' };
     await acquire();
@@ -87,7 +88,13 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
           commit = resolved.text.trim().toLowerCase();
           if (!isCommit(commit)) return { status: 'not-found' };
         }
-        const content = await read(`${repo}/contents/${request.path.split('/').map(encodeURIComponent).join('/')}`, `?ref=${encodeURIComponent(commit)}`, 'application/vnd.github.raw+json', controller.signal);
+        const contentKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}/${request.path}@${commit}`;
+        let pendingContent = contents.get(contentKey);
+        if (!pendingContent) {
+          pendingContent = read(`${repo}/contents/${request.path.split('/').map(encodeURIComponent).join('/')}`, `?ref=${encodeURIComponent(commit)}`, 'application/vnd.github.raw+json', controller.signal);
+          contents.set(contentKey, pendingContent);
+        }
+        const content = await pendingContent;
         return content.status === 'found' ? { ...content, commit } : content.status === 'try-heads' ? { status: 'not-found' } : content;
       };
       return await Promise.race([operation(), new Promise<RemoteResult>(resolve => { timer = setTimeout(() => { controller.abort(); resolve({ status: 'unavailable' }); }, options.timeoutMs ?? 10000); })]);
