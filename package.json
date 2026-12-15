@@ -2,14 +2,18 @@
   "name": "mike-north-actions",
   "private": true,
   "packageManager": "pnpm@10.28.0",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "bundle": "esbuild packages/runner-policy/src/action/main.ts --bundle --platform=node --target=node24 --format=cjs --outfile=runner-policy/dist/index.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
+    "esbuild": "0.28.2",
     "typescript": "^5.7.0"
   }
 }

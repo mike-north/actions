@@ -1,0 +1,25 @@
+# Call this workflow to check runner policy. The default labels are for private callers.
+name: runner policy gate
+on:
+  workflow_call:
+    inputs:
+      runner-labels:
+        type: string
+        default: '["self-hosted","pod-host"]'
+      mode:
+        type: string
+        default: auto
+      require-sha-pins:
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  gate:
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    timeout-minutes: 10
+    steps:
+      - uses: $/runner-policy
+        with:
+          mode: ${{ inputs.mode }}
+          require-sha-pins: ${{ inputs.require-sha-pins }}

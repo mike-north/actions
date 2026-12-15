@@ -24,6 +24,13 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Check committed bundle
+        run: |
+          pnpm bundle
+          if ! git diff --exit-code -- runner-policy/dist || [ -n "$(git ls-files --others --exclude-standard runner-policy/dist)" ]; then
+            echo "Run pnpm bundle and commit runner-policy/dist"
+            exit 1
+          fi
   actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -31,5 +38,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Run actionlint
         run: |
-          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.7/scripts/download-actionlint.bash) 1.7.7
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
           ./actionlint -color
+  runner-policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: $/runner-policy
+  gate:
+    uses: ./.github/workflows/gate.yml
+    with:
+      runner-labels: '["ubuntu-latest"]'

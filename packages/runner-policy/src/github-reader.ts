@@ -4,7 +4,7 @@ export interface RemoteRequest { owner: string; repo: string; path: string; ref:
 export type RemoteResult = { status: 'found'; text: string; commit: string } | { status: 'not-found' } | { status: 'unavailable' } | { status: 'too-large' };
 export interface GitHubReaderOptions { token?: string; apiUrl?: string; fetch?: typeof fetch; timeoutMs?: number }
 type ReadResult = { status: 'found'; text: string; repositoryId?: string } | Exclude<RemoteResult, { status: 'found' }>;
-export type RemoteReader = ((request: RemoteRequest) => Promise<RemoteResult>) & { forRun?: () => RemoteReader };
+export type RemoteReader = ((request: RemoteRequest) => Promise<RemoteResult>) & { forRun?: () => RemoteReader; request?: (path: string, query?: string) => Promise<ReadResult> };
 
 /** Creates a bounded, credential-safe GitHub contents reader. */
 export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteReader {
@@ -29,7 +29,7 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
       ]);
     } finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
   }
-  async function read(path: string, query: string, accept: string, signal: AbortSignal, tagLookup = false, repository?: { key: string; ids: Map<string, string> }): Promise<ReadResult | { status: 'try-heads' }> {
+  async function read(path: string, query: string, accept: string, signal: AbortSignal, tagLookup = false, repository?: { key: string; ids: Map<string, string> }, strict = false): Promise<ReadResult | { status: 'try-heads' }> {
     let url = new URL(base);
     url.pathname = `${prefix}${path}`;
     url.search = query;
@@ -62,7 +62,7 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
         await cancel(response.body, signal);
         if (response.status === 429 || response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))) return { status: 'unavailable' };
         if (tagLookup && [404, 422].includes(response.status)) return { status: 'try-heads' };
-        if (response.status >= 500) return { status: 'unavailable' };
+        if (response.status >= 500 || (strict && response.status !== 404)) return { status: 'unavailable' };
         if (!response.ok || !response.body) return { status: 'not-found' };
         return { status: 'too-large' };
       }
@@ -135,6 +135,23 @@ export function createGitHubReader(options: GitHubReaderOptions = {}): RemoteRea
   };
   }
   const reader: RemoteReader = request => session()(request);
+  reader.request = async (path, query = '') => {
+    await acquire();
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const operation = read(path, query, 'application/vnd.github+json', controller.signal, false, undefined, true);
+      const result = await Promise.race([operation, new Promise<ReadResult>(resolve => {
+        timer = setTimeout(() => { controller.abort(); resolve({ status: 'unavailable' }); }, options.timeoutMs ?? 10000);
+      })]);
+      return result.status === 'try-heads' ? { status: 'not-found' } : result;
+    } catch {
+      return { status: 'unavailable' };
+    } finally {
+      if (timer) clearTimeout(timer);
+      release();
+    }
+  };
   reader.forRun = session;
   return reader;
 }

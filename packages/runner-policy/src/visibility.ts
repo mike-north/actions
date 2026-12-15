@@ -22,23 +22,28 @@ export async function resolveVisibility(
   apiFetcher?: () => Promise<unknown>,
   options: { mode?: string } = {},
 ): Promise<{ visibility: Visibility; source: VisibilitySource }> {
-  const mode = options.mode;
-  if (mode && mode !== 'auto') {
-    if (mode !== 'private' && mode !== 'public') throw new Error(`Invalid mode input: ${mode}`);
-    return { visibility: mode, source: 'mode' };
-  }
+  const mode = options.mode || 'auto';
+  if (!['auto', 'private', 'public'].includes(mode)) throw new Error(`Invalid mode input: ${mode}`);
   const repository = eventPayload !== null && typeof eventPayload === 'object'
     ? (eventPayload as Record<string, unknown>).repository : undefined;
-  const eventVisibility = readVisibility(repository);
-  if (eventVisibility) return { visibility: eventVisibility, source: 'event' };
+  let visibility = readVisibility(repository);
+  let source: VisibilitySource = 'event';
   let cause: unknown;
-  if (apiFetcher) {
+  if (!visibility && apiFetcher) {
     try {
-      const apiVisibility = readVisibility(await apiFetcher());
-      if (apiVisibility) return { visibility: apiVisibility, source: 'api' };
+      visibility = readVisibility(await apiFetcher());
+      source = 'api';
     } catch (error) {
       cause = error;
+      // A supplied mode can be used when the API cannot verify visibility.
     }
   }
+  if (visibility) {
+    if (mode !== 'auto' && (mode === 'public') !== (visibility === 'public')) {
+      throw new Error(`mode: ${mode} contradicts this repository's visibility (${visibility})`);
+    }
+    return { visibility, source };
+  }
+  if (mode === 'private' || mode === 'public') return { visibility: mode, source: 'mode' };
   throw new Error('Unable to determine repository visibility; set the `mode` input.', { cause });
 }

@@ -37,12 +37,17 @@ test('class allowance fails closed', () => {
   }
 });
 
-test('mode overrides event and skips the fetcher', async () => {
-  let calls = 0;
-  const fetcher = async () => { calls++; throw new Error('must not fetch'); };
-  assert.deepEqual(await resolveVisibility({ repository: { visibility: 'private' } }, fetcher, { mode: 'public' }), { visibility: 'public', source: 'mode' });
-  await assert.rejects(resolveVisibility({}, fetcher, { mode: 'internal' }), /mode/);
-  assert.equal(calls, 0);
+test('mode must agree with real visibility and falls back only when unverifiable', async () => {
+  for (const visibility of ['public', 'private', 'internal'] as const) {
+    for (const mode of ['public', 'private'] as const) {
+      const result = resolveVisibility({ repository: { visibility } }, undefined, { mode });
+      if ((visibility === 'public') === (mode === 'public')) {
+        assert.deepEqual(await result, { visibility, source: 'event' });
+      } else await assert.rejects(result, /contradicts/);
+    }
+  }
+  assert.deepEqual(await resolveVisibility({}, async () => { throw new Error('offline'); }, { mode: 'private' }), { visibility: 'private', source: 'mode' });
+  await assert.rejects(resolveVisibility({}, undefined, { mode: 'internal' }), /mode/);
 });
 
 test('event visibility then private boolean take precedence over the API', async () => {
