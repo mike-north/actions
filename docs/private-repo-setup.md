@@ -49,8 +49,8 @@ Create `.github/workflows/ci.yml` from the example below, and replace four thing
 - The SHA after `actions/checkout@`: the full commit SHA of a
   [release of checkout](https://github.com/actions/checkout/releases). It is a different SHA.
 - `./run-your-tests`: your own test command.
-- `main`: your default branch, if it has another name. Put it in single quotes,
-  and put `\` before any character that GitHub treats as a pattern, such as `+`.
+- `main`: your default branch, if it has another name. Put it in single quotes.
+  A name with a pattern character such as `+` also needs a backslash: `['release\+ci']`.
 
 ```yaml
 name: ci
@@ -88,12 +88,13 @@ ones:
 - A job that needs Windows, macOS or other hardware: it needs a self-hosted runner of that
   kind, with `self-hosted` and that runner's own labels.
 - A job that calls a reusable workflow with `uses:`: it cannot have `runs-on`. Set the
-  workflow's runner input if it has one. Otherwise change the called workflow and update the
-  SHA you call it by, or stop using it. A reusable workflow can use your runners only if it
-  has the same owner as this repo, so copy in the jobs of any that does not. Call one in
-  another repo by its full commit SHA, not a tag or branch, because its runner could otherwise
-  change without a pull request here. Check that any workflow it calls in turn is pinned the
-  same way, because the check warns only about pins in this repo's own files.
+  workflow's runner input if it has one. Otherwise change the called workflow itself. If it is
+  in another repo, also update the SHA you call it by, or stop using it. A reusable workflow
+  can use your runners only if it has the same owner as this repo, so copy in the jobs of any
+  that does not. Call one in another repo by its full commit SHA, not a tag or branch, because
+  its runner could otherwise change without a pull request here. Check that any workflow it
+  calls in turn is pinned the same way, because the check warns only about pins in this repo's
+  own files.
 
 Then add the `gate` job to your workflow, or use the separate check. If the workflow sets
 `permissions`, make sure the `gate` job gets `contents: read`:
@@ -137,7 +138,8 @@ when someone points the pull request at another branch, which GitHub does not do
 
 The `pull_request` trigger must have no `paths`, `paths-ignore`, `branches` or
 `branches-ignore` filter. A filtered-out check never reports, and a required check that never
-reports blocks the merge. If your CI needs those filters, use the separate check.
+reports blocks the merge. A commit message with `[skip ci]` has the same effect until you push
+another commit. If your CI needs those filters, use the separate check.
 
 Do not give the check's job `needs`, `if:` or `continue-on-error`, and do not reuse its name
 for another job. The first two can skip the job, which GitHub counts as passing, and the third
@@ -230,8 +232,8 @@ The other repo must have the same owner as this one. Two separate things need ac
   token input.
 
 If `gate / gate` is already required, switch before you add the call. Add the separate check,
-see it pass and merge it, and change the required check in the ruleset to `runner-policy`. Then
-remove the gate together with every `needs: gate`.
+see it pass and merge it on every branch the ruleset covers. Then change the required check in
+the ruleset to `runner-policy`, and remove the gate together with every `needs: gate`.
 
 If you would rather not create a token, an exception turns the "could not be read; a token
 with contents read is needed" failure for that job into a warning, but then nothing checks the
