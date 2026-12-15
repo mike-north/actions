@@ -3,14 +3,21 @@ import { classify, isClassAllowed, type ClassifyOptions, type RunnerClass } from
 import { asciiKey, certainDecimal, resolve, unresolved } from './expressions.js';
 import { matrices } from './matrix.js';
 import type { Visibility } from './visibility.js';
+import type { RemoteRequest, RemoteResult } from './github-reader.js';
 
 export interface LintOptions {
   visibility: Visibility;
   readFile: (repoRelativePath: string) => Promise<string | undefined>;
   entryFiles: readonly string[];
   classifyOptions?: ClassifyOptions;
+  readRemote?: (request: RemoteRequest) => Promise<RemoteResult>;
+  unavailable?: 'warn';
+  /** Trusted exceptions; callers are responsible for loading these from base-commit configuration. */
+  allowUnresolved?: readonly string[];
+  requireShaPins?: 'off' | 'warn' | 'error';
 }
-export interface Finding { file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
+export type FindingReason = 'runner' | 'unresolved-runner' | 'remote-unavailable' | 'remote-unreadable' | 'remote-limit' | 'unresolved-inputs' | 'invalid' | 'sha-pin' | 'stale-exception';
+export interface Finding { source: { file: string; line: number }; reason: FindingReason; file: string; line: number; chain: string[]; runsOn: unknown; class: RunnerClass; message: string }
 export interface LintResult { jobs: Finding[]; violations: Finding[]; warnings: Finding[] }
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 function runnerValue(value: unknown): unknown {
@@ -19,6 +26,9 @@ function runnerValue(value: unknown): unknown {
   if (record(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, runnerValue(item)]));
   return value;
 }
+function hasUnresolved(value: unknown): boolean {
+  return value === unresolved || typeof value === 'string' && value.includes('${{') || Array.isArray(value) && value.some(hasUnresolved) || record(value) && Object.values(value).some(hasUnresolved);
+}
 function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   if (!dispatch && type !== 'string' && type !== 'number' && type !== 'boolean') return unresolved;
   if (type === 'string' || type === 'choice' || type === 'environment') {
@@ -26,8 +36,8 @@ function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   }
   return (type === 'number' && typeof value === 'number' || type === 'boolean' && typeof value === 'boolean') ? value : unresolved;
 }
-type Workflow = { data: Record<string, unknown>; lines: Map<string, number> };
-type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean };
+type Workflow = { data: Record<string, unknown>; lines: Map<string, number>; pins: { line: number; uses: string }[] };
+type LoadResult = { workflow: Workflow } | { error: string; line: number; read: boolean; unavailable?: boolean; limit?: boolean };
 
 // Validate mapping keys and preserve uncertain numbers as unresolved values.
 function validateYaml(node: unknown, aliasTarget: (alias: import('yaml').Alias) => unknown, path: string[] = [], depth = 0, budget = { nodes: 0, aliasOffset: 0 }, active = new Set<unknown>()): { message: string; offset: number } | undefined {
@@ -74,6 +84,14 @@ export async function lint(options: LintOptions): Promise<LintResult> {
   const result: LintResult = { jobs: [], violations: [], warnings: [] };
   const seen = new Set<string>();
   const cache = new Map<string, Promise<LoadResult>>();
+  const exceptions = (options.allowUnresolved ?? []).map(entry => {
+    const match = /^([^/:]+\.ya?ml):([A-Za-z_][A-Za-z0-9_-]*)$/.exec(entry);
+    if (!match || match[1]!.includes('..')) throw new Error(`Malformed allowUnresolved entry: ${entry}`);
+    return { entry, file: `.github/workflows/${match[1]}`, job: match[2]!, matched: false };
+  });
+  let activeSource: { file: string; line: number } | undefined;
+  let checkedJobs: { file: string; job: string }[] = [];
+  const remoteFiles = new Set<string>();
   let scanWork = 0;
   const charge = (amount: number) => { if ((scanWork += amount) > 1000000) throw new Error('evaluation limit'); };
   let work = 0;
@@ -82,17 +100,36 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     const key = JSON.stringify([target === result.violations ? 'v' : 'w', finding]);
     if (!seen.has(key)) { seen.add(key); target.push(finding); }
   }
-  function problem(file: string, line: number, chain: string[], message: string, runsOn: unknown = undefined, runnerClass: RunnerClass = 'unknown') {
-    add(result.violations, { file, line, chain, runsOn, class: runnerClass, message });
+  function report(finding: Finding) {
+    const allowed = ['unresolved-runner', 'remote-unavailable', 'remote-unreadable', 'unresolved-inputs'].includes(finding.reason)
+      ? exceptions.filter(e => checkedJobs.some(j => j.file === e.file && j.job === e.job)) : [];
+    if (allowed.length) {
+      allowed.forEach(e => { e.matched = true; });
+      add(result.warnings, { ...finding, message: `${finding.message} (allowed by allowUnresolved)` });
+    } else if (finding.reason === 'remote-unavailable' && options.unavailable === 'warn') add(result.warnings, finding);
+    else add(result.violations, finding);
   }
-  function load(file: string): Promise<LoadResult> {
-    let promise = cache.get(file);
+  function problem(file: string, line: number, chain: string[], message: string, runsOn: unknown = undefined, runnerClass: RunnerClass = 'unknown', reason: FindingReason = 'invalid') {
+    report({ file, line, chain, runsOn, class: runnerClass, message, reason, source: activeSource ?? { file, line } });
+  }
+  function load(file: string, remote?: RemoteRequest): Promise<LoadResult> {
+    const key = remote ? `${remote.owner.toLowerCase()}/${remote.repo.toLowerCase()}/${remote.path}@${remote.ref}` : file;
+    let promise = cache.get(key);
     if (promise) return promise;
     promise = (async () => {
       let text: string | undefined;
-      try { text = await options.readFile(file); } catch { return { error: 'Workflow could not be read', line: 1, read: true }; }
-      if (text === undefined) return { error: 'Workflow could not be read', line: 1, read: true };
-      if (text.length > 2000000) return { error: 'Workflow exceeds size limit', line: 1, read: false };
+      if (remote) {
+        let response: RemoteResult;
+        try { response = options.readRemote ? await options.readRemote(remote) : { status: 'unavailable' }; }
+        catch { response = { status: 'unavailable' }; }
+        if (response.status === 'too-large') return { error: 'Workflow exceeds size limit', line: 1, read: false, limit: true };
+        if (response.status !== 'found') return { error: 'Workflow could not be read', line: 1, read: true, unavailable: response.status === 'unavailable' };
+        text = response.text;
+      } else {
+        try { text = await options.readFile(file); } catch { return { error: 'Workflow could not be read', line: 1, read: true }; }
+        if (text === undefined) return { error: 'Workflow could not be read', line: 1, read: true };
+      }
+      if (text.length > 2000000) return { error: 'Workflow exceeds size limit', line: 1, read: false, limit: !!remote };
       const counter = new LineCounter();
       try {
         const doc = parseDocument(text, { lineCounter: counter, uniqueKeys: false });
@@ -108,6 +145,14 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         catch (error) { return { error: `Invalid workflow YAML: ${error instanceof Error ? error.message : 'alias expansion failed'}`, line: counter.linePos(budget.aliasOffset).line, read: false }; }
         if (!record(data)) return { error: 'Workflow must be a mapping', line: 1, read: false };
         const lines = new Map<string, number>();
+        const pins: { line: number; uses: string }[] = [];
+        const pin = (pair: import('yaml').Pair) => {
+          if (String((pair.key as { value?: unknown })?.value) !== 'uses' || !isScalar(pair.value) || typeof pair.value.value !== 'string') return;
+          const uses = pair.value.value;
+          if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@[^@\s]+$/.test(uses) && !/^[0-9a-f]{40}$/i.test(uses.slice(uses.lastIndexOf('@') + 1))) {
+            pins.push({ line: counter.linePos((pair.key as { range?: number[] })?.range?.[0] ?? 0).line, uses });
+          }
+        };
         for (const pair of doc.contents.items) {
           if (String((pair.key as { value?: unknown })?.value) !== 'jobs' || !isMap(pair.value)) continue;
           for (const job of pair.value.items) {
@@ -116,16 +161,20 @@ export async function lint(options: LintOptions): Promise<LintResult> {
             lines.set(id, counter.linePos(jobOffset).line);
             const jobValue = isAlias(job.value) ? job.value.resolve(doc) : job.value;
             if (isMap(jobValue)) for (const field of jobValue.items) {
+              pin(field);
+              if (String((field.key as { value?: unknown })?.value) === 'steps' && isSeq(field.value)) {
+                for (const step of field.value.items) if (isMap(step)) for (const field of step.items) pin(field);
+              }
               const key = String((field.key as { value?: unknown })?.value);
               const offset = (field.key as { range?: number[] })?.range?.[0] ?? jobOffset;
               lines.set(`${id}:${key}`, counter.linePos(offset).line);
             }
           }
         }
-        return { workflow: { data, lines } };
+        return { workflow: { data, lines, pins } };
       } catch (error) { return { error: `Invalid workflow YAML: ${error instanceof Error ? error.message : 'unknown error'}`, line: 1, read: false }; }
     })();
-    cache.set(file, promise);
+    cache.set(key, promise);
     return promise;
   }
   function triggers(on: unknown): string[] | undefined {
@@ -187,11 +236,14 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     }
     return true;
   }
-  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string) {
+  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string, remote?: RemoteRequest) {
     const jobs = workflow.data.jobs;
     if (!record(jobs) || !Object.keys(jobs).length) { problem(file, 1, chain, 'Workflow has missing or empty jobs'); return; }
+    const parentJobs = checkedJobs;
     for (const [id, raw] of Object.entries(jobs)) {
+      checkedJobs = parentJobs;
       if (entryJob !== undefined && id !== entryJob) continue;
+      if (!remote) checkedJobs = [...checkedJobs, { file, job: id }];
       const jobChain = [...chain, `job "${id}"`];
       const line = workflow.lines.get(id) ?? 1;
       if (!validJob(file, workflow, id, raw, jobChain)) continue;
@@ -212,24 +264,40 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const at = workflow.lines.get(`${id}:runs-on`) ?? line;
           const display = resolved === undefined ? 'undefined' : JSON.stringify(resolved);
           const description = whollyUnresolved ? 'runs-on is unresolved' : runner.class === 'unknown' ? 'runner is unknown' : `${runner.class === 'github-hosted' ? 'GitHub-hosted' : 'self-hosted'} runner in a ${options.visibility} repo`;
-          const finding: Finding = { file, line: at, chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
+          const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: runner.class === 'unknown' && hasUnresolved(value) && JSON.stringify(raw['runs-on'])?.includes('${{') ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
           add(result.jobs, finding);
-          if (!isClassAllowed(runner.class, options.visibility)) add(result.violations, finding);
+          if (!isClassAllowed(runner.class, options.visibility)) report(finding);
           if (runner.class === 'self-hosted' && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(' -> ')} has unknown self-hosted labels: ${runner.unknownLabels.join(', ')}` });
           continue;
         }
         const at = workflow.lines.get(`${id}:uses`) ?? line;
         const uses = raw.uses;
-        if (typeof uses !== 'string' || !/^\.\/\.github\/workflows\/[^/\\.][^/\\]*\.ya?ml$/.test(uses) || uses.includes('..')) {
-          problem(file, at, jobChain, 'Unsupported reusable workflow reference; remote resolution is a later PR'); continue;
+        const local = typeof uses === 'string' && /^(?:\.\/|\$\/)\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml$/.test(uses) && !uses.includes('..');
+        const match = typeof uses === 'string' ? /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9_.-]+)\/(\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml)@([A-Za-z0-9_][A-Za-z0-9_./-]*)$/.exec(uses) : null;
+        if (!local && (!match || match[2]!.includes('..') || match[3]!.includes('..') || match[4]!.includes('..') || match[4]!.includes('//') || match[4]!.endsWith('/') || match[4]!.endsWith('.'))) {
+          problem(file, at, jobChain, 'Invalid or unsupported reusable workflow reference'); continue;
         }
-        const path = uses.slice(2);
-        if (stack.includes(path)) { problem(file, at, jobChain, 'Reusable workflow call cycle'); continue; }
+        const path = local ? (uses as string).slice(2) : match![3]!;
+        const target: RemoteRequest | undefined = local ? (remote ? { ...remote, path } : undefined) : { owner: match![1]!, repo: match![2]!, path, ref: match![4]! };
+        const identity = target ? `${target.owner.toLowerCase()}/${target.repo.toLowerCase()}/${target.path}@${target.ref}` : path;
+        const displayFile = target ? `${target.owner}/${target.repo}/${target.path}@${target.ref}` : path;
+        if (stack.includes(identity)) { problem(file, at, jobChain, 'Reusable workflow call cycle'); continue; }
         if (stack.length >= 10) { problem(file, at, jobChain, 'Reusable workflow nesting exceeds 10 levels'); continue; }
-        const loaded = await load(path);
+        if (target && !remoteFiles.has(identity)) {
+          if (remoteFiles.size >= 100) { problem(file, at, jobChain, 'Remote workflow file limit exceeded'); continue; }
+          remoteFiles.add(identity);
+        }
+        const loaded = await load(displayFile, target);
         if ('error' in loaded) {
-          if (loaded.read) problem(file, at, jobChain, `Reusable workflow ${uses} could not be read`);
-          else problem(path, loaded.line, [...jobChain, uses], loaded.error);
+          if (loaded.read) {
+            if (target) problem(file, at, jobChain, `Reusable workflow ${uses} could not be read${loaded.unavailable ? ' (temporarily unavailable)' : '; a token with contents read is needed if it is in a private repo'}`, undefined, 'unknown', loaded.unavailable ? 'remote-unavailable' : 'remote-unreadable');
+            else problem(file, at, jobChain, `Reusable workflow ${uses} could not be read`);
+          } else {
+            const saved = activeSource;
+            if (target && !saved) activeSource = { file, line: at };
+            problem(displayFile, loaded.line, [...jobChain, uses as string], loaded.error, undefined, 'unknown', loaded.limit ? 'remote-limit' : 'invalid');
+            activeSource = saved;
+          }
           continue;
         }
         const callee = loaded.workflow;
@@ -237,7 +305,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         if (!events?.includes('workflow_call')) { problem(file, at, jobChain, `Reusable workflow ${uses} does not declare workflow_call`); continue; }
         const call = record(callee.data.on) && record(callee.data.on.workflow_call) ? callee.data.on.workflow_call : {};
         const provided = raw.with === undefined ? {} : resolve(raw.with, scope, false, charge);
-        if (!record(provided)) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
+        if (!record(provided)) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid', undefined, 'unknown', provided === unresolved && JSON.stringify(raw.with)?.includes('${{') ? 'unresolved-inputs' : 'invalid'); continue; }
         if ([...Object.keys(provided), ...Object.keys(record(call.inputs) ? call.inputs : {})].some(key => !asciiKey(key))) { problem(file, at, jobChain, 'Reusable workflow inputs are unresolved or invalid'); continue; }
         const supplied = new Set(Object.keys(provided).map(key => key.toLowerCase()));
         const definitions = record(call.inputs) ? Object.fromEntries(Object.entries(call.inputs).filter(([key]) => !supplied.has(key.toLowerCase()))) : {};
@@ -247,15 +315,26 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const def = name === undefined ? undefined : declared[name];
           return [key, inputValue(record(def) ? def.type : undefined, value)];
         }));
-        await visit(path, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses], [...stack, path]);
+        const savedSource = activeSource;
+        if (target && !activeSource) activeSource = { file, line: at };
+        await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, identity], undefined, target);
+        activeSource = savedSource;
       }
       } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }
     }
+    checkedJobs = parentJobs;
   }
   for (const file of options.entryFiles) {
     const loaded = await load(file);
     if ('error' in loaded) { problem(file, loaded.line, [], loaded.error); continue; }
     const workflow = loaded.workflow;
+    const pinLines = new Set<number>();
+    if (options.requireShaPins !== 'off') for (const pin of workflow.pins) {
+      if (pinLines.has(pin.line)) continue;
+      pinLines.add(pin.line);
+      const finding: Finding = { file, line: pin.line, source: { file, line: pin.line }, reason: 'sha-pin', chain: [], runsOn: undefined, class: 'unknown', message: `Remote uses ${pin.uses} is not pinned to a full SHA` };
+      add(options.requireShaPins === 'error' ? result.violations : result.warnings, finding);
+    }
     const events = triggers(workflow.data.on);
     if (!events) { problem(file, 1, [], 'Workflow has missing or invalid on'); continue; }
     // Validate jobs even for uncalled reusable workflows.
@@ -276,6 +355,10 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       try { await visit(file, workflow, {}, [], [file]); }
       catch { problem(file, 1, [], 'Workflow contains invalid or excessively complex data'); }
     }
+  }
+  for (const entry of exceptions.filter(e => !e.matched)) {
+    const finding: Finding = { file: entry.file, line: 1, source: { file: entry.file, line: 1 }, reason: 'stale-exception', chain: [], runsOn: undefined, class: 'unknown', message: `Unused allowUnresolved entry: ${entry.entry}` };
+    add(result.warnings, finding);
   }
   return result;
 }
