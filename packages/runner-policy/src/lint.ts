@@ -244,7 +244,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
     if (record(raw.strategy) && !validMatrixStructure(raw.strategy.matrix)) { problem(file, workflow.lines.get(`${id}:strategy`) ?? line, chain, 'Invalid matrix declaration'); return false; }
     return true;
   }
-  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string, remote?: RemoteRequest, possiblyExcluded = false) {
+  async function visit(file: string, workflow: Workflow, inputs: unknown, chain: string[], stack: string[], entryJob?: string, remote?: RemoteRequest) {
     const jobs = workflow.data.jobs;
     if (!record(jobs) || !Object.keys(jobs).length) { problem(file, 1, chain, 'Workflow has missing or empty jobs'); return; }
     const parentJobs = checkedJobs;
@@ -260,13 +260,11 @@ export async function lint(options: LintOptions): Promise<LintResult> {
       try {
       const expansion = expandMatrix(strategy.matrix, inputs, charge);
       if (expansion.status !== 'ok') { problem(file, workflow.lines.get(`${id}:strategy`) ?? line, jobChain, expansion.status === 'limit' ? 'Matrix expansion limit exceeded' : 'Invalid matrix declaration'); continue; }
-      const rows = [...('remainder' in expansion ? [expansion.remainder] : []), ...expansion.rows, ...(expansion.possibleRows ?? [])];
-      const possibleStart = rows.length - (expansion.possibleRows?.length ?? 0);
+      const rows = expansion.rows;
       const providedRows = !hasRuns ? rows.map(matrix => raw.with === undefined ? {} : resolve(raw.with, { inputs, matrix }, false, charge)) : [];
       const invalidInputs = providedRows.map(provided => provided !== unresolved && (!record(provided) || Object.keys(provided).some(key => !asciiKey(key)) || Object.values(provided).some(value => !validInput(value))));
       if (invalidInputs.some(Boolean)) problem(file, workflow.lines.get(`${id}:with`) ?? line, jobChain, 'Invalid reusable workflow inputs');
       for (const [rowIndex, matrix] of rows.entries()) {
-        const possible = possiblyExcluded || rowIndex >= possibleStart;
         if (++work > 10000) {
           if (!capped) { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded'); capped = true; }
           return;
@@ -282,7 +280,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const at = workflow.lines.get(`${id}:runs-on`) ?? line;
           const display = resolved === undefined ? 'undefined' : JSON.stringify(resolved);
           const description = whollyUnresolved ? 'runs-on is unresolved' : runner.class === 'unknown' ? 'runner is unknown' : `${runner.class === 'github-hosted' ? 'GitHub-hosted' : 'self-hosted'} runner in a ${options.visibility} repo`;
-          const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: possible || hasUnresolved(value) && couldBeAllowed(value, options.visibility, options.classifyOptions) ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
+          const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: hasUnresolved(value) && couldBeAllowed(value, options.visibility, options.classifyOptions) ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
           add(result.jobs, finding);
           if (!isClassAllowed(runner.class, options.visibility)) report(finding);
           if (runner.class === 'self-hosted' && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(' -> ')} has unknown self-hosted labels: ${runner.unknownLabels.join(', ')}` });
@@ -293,7 +291,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         const provided = providedRows[rowIndex];
         const local = typeof uses === 'string' && /^(?:\.\/|\$\/)\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml$/.test(uses) && !uses.includes('..');
         const match = typeof uses === 'string' ? /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9_.-]+)\/(\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml)@([^@\s]+)$/.exec(uses) : null;
-        if (!local && (!match || !validRequest({ owner: match[1]!, repo: match[2]!, path: match[3]!, ref: match[4]! }))) {
+        if (!local && (!match || match[3]!.includes('..') || !validRequest({ owner: match[1]!, repo: match[2]!, path: match[3]!, ref: match[4]! }))) {
           problem(file, at, jobChain, 'Invalid or unsupported reusable workflow reference'); continue;
         }
         const path = local ? (uses as string).slice(2) : match![3]!;
@@ -345,7 +343,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
         }));
         const savedSource = activeSource;
         if (target && !activeSource) activeSource = { file, line: at };
-        try { await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, identity === immutableIdentity ? identity : `${identity}|${immutableIdentity}`], undefined, immutableTarget, possible); }
+        try { await visit(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses as string], [...stack, identity === immutableIdentity ? identity : `${identity}|${immutableIdentity}`], undefined, immutableTarget); }
         finally { activeSource = savedSource; }
       }
       } catch { problem(file, workflow.lines.get(`${id}:${hasRuns ? 'runs-on' : 'uses'}`) ?? line, jobChain, 'Workflow evaluation limit exceeded or invalid data'); }

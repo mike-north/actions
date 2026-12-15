@@ -206,6 +206,13 @@ test('uncertain matrix exclusions retain definite rows and expansion limits cann
   const result = await run('{runner: [self-hosted, ubuntu-latest], flavor: [a, b], exclude: [{runner: ubuntu-latest, flavor: "${{ vars.SKIP }}"}]}');
   assert.ok(result.violations.some(f => f.runsOn === 'self-hosted'));
   assert.ok(!result.warnings.some(f => f.reason === 'unresolved-runner'));
+  const callee = (axes: string, includes: string, runner: string) => `on: workflow_call\njobs:\n  test:\n    strategy:\n      matrix:\n        os: [${axes}]\n        variant: [standard]\n        exclude: [{os: linux, variant: "\${{ vars.SKIP }}"}]\n        include: [${includes}]\n    runs-on: \${{ ${runner} }}\n`;
+  const remoteRun = (text: string) => lint({ visibility: 'public', entryFiles: [main], readFile: async () => entry(), readRemote: async () => ({ status: 'found', commit: sha, text }), allowUnresolved: ['main.yml:call'], requireShaPins: 'off' });
+  const separate = await remoteRun(callee('linux, windows', '{os: linux, runner: self-hosted}, {os: linux, override: ubuntu-latest}', "matrix.override || matrix.runner || 'ubuntu-latest'"));
+  assert.ok(separate.violations.some(f => f.reason === 'runner' && f.runsOn === 'self-hosted'));
+  const bothOutcomes = await remoteRun(callee('linux', '{os: linux, runner: self-hosted}', 'matrix.runner'));
+  assert.ok(bothOutcomes.violations.some(f => f.reason === 'runner' && f.runsOn === 'self-hosted'));
+  assert.ok(!bothOutcomes.warnings.some(f => f.reason === 'unresolved-runner'));
   const limited = await run(`{runner: [self-hosted], flavor: [${Array.from({ length: 257 }, (_, i) => i).join(', ')}]}`);
   assert.ok(limited.violations.some(f => f.reason === 'invalid' && /limit/.test(f.message)));
 });
@@ -423,8 +430,17 @@ test('symbolic and pinned calls share immutable workflow content', async () => {
 test('uncertain excludes preserve each potentially surviving runner', async () => {
   const text = 'on: push\njobs:\n  call:\n    strategy:\n      matrix: {runner: [ubuntu-latest, self-hosted], flavor: [a, b], variant: [standard], exclude: [{flavor: a, variant: "${{ vars.SKIP }}"}, {runner: self-hosted, flavor: b}]}\n    runs-on: ${{ matrix.runner }}\n';
   const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async () => text });
-  assert.ok(result.violations.some(f => f.reason === 'unresolved-runner' && f.runsOn === 'self-hosted'));
+  assert.ok(result.violations.some(f => f.reason === 'runner' && f.runsOn === 'self-hosted'));
   assert.ok(!result.violations.some(f => f.runsOn === 'ubuntu-latest'));
+});
+
+test('local and remote workflow filenames reject consecutive dots before reading', async () => {
+  for (const uses of ['./.github/workflows/ci..prod.yml', `Acme/Repo/.github/workflows/ci..prod.yml@${sha}`]) {
+    let calls = 0;
+    const result = await lint({ visibility: 'public', entryFiles: [main], readFile: async path => path === main ? entry(uses) : (calls++, undefined), readRemote: async () => { calls++; return { status: 'not-found' }; }, allowUnresolved: ['main.yml:call'] });
+    assert.ok(result.violations.some(f => f.reason === 'invalid'), uses);
+    assert.equal(calls, 0, uses);
+  }
 });
 
 test('reusable job fields are checked before remote reads', async () => {

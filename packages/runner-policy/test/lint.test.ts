@@ -325,7 +325,7 @@ test('ordinary workflow scalars and aliases are accepted', async () => {
     const used = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ matrix.value && 'ubuntu-latest' || 'self-hosted' }}\n    strategy:\n      matrix:\n        value: [${number}]\n`);
     assert.equal(used.violations[0]?.class, 'unknown', number);
     const matching = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ matrix.runner }}\n    strategy:\n      matrix:\n        value: [${number}]\n        runner: [ubuntu-latest]\n        include: [{value: 1, runner: self-hosted}]\n`);
-    assert.equal(matching.violations[0]?.class, 'unknown', number);
+    assert.ok(matching.violations.some(f => f.reason === 'runner' && f.runsOn === 'self-hosted'), number);
   }
 });
 
