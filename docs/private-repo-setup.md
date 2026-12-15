@@ -8,7 +8,8 @@ The check reads the workflow files and blocks merges into the branches you requi
 does not stop other workflows from starting, and someone who can edit a workflow can also
 remove the check, so review changes under `.github/` before you merge them. Write runner
 labels out in the workflow. For a manual run that picks its runner, use a `choice` input whose
-options are all self-hosted, and read it as `${{ inputs.runner }}`. With a free-text input the
+options are all self-hosted, read it as `${{ inputs.runner }}`, and keep that job in a workflow
+that only runs manually. With a free-text input the
 check sees only the default value.
 
 ## 1. Set a spending limit
@@ -131,11 +132,16 @@ first example without the `gate` job and the `needs: gate` line.
 
 ### For either one
 
-Run the check on `pull_request`, with the `types` shown above and no `paths` or `branches`
-filter. The `edited` type runs it again when someone points the pull request at another branch,
-which GitHub does not do by default. Do not give its job `needs`, `if:` or
-`continue-on-error`, and do not reuse its name for another job. The first two can skip the job,
-which GitHub counts as passing, and the third hides a failure.
+Run the check on `pull_request`, with the `types` shown above. The `edited` type runs it again
+when someone points the pull request at another branch, which GitHub does not do by default.
+
+The `pull_request` trigger must have no `paths`, `paths-ignore`, `branches` or
+`branches-ignore` filter. A filtered-out check never reports, and a required check that never
+reports blocks the merge. If your CI needs those filters, use the separate check.
+
+Do not give the check's job `needs`, `if:` or `continue-on-error`, and do not reuse its name
+for another job. The first two can skip the job, which GitHub counts as passing, and the third
+hides a failure.
 
 If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 
@@ -155,8 +161,8 @@ If the repo uses a merge queue, add `merge_group:` to the workflow's triggers.
 Merges into other branches, such as a release branch, are not blocked yet. To cover one, merge
 the workflow into it first, then add the branch to the ruleset.
 
-Require the gate itself, not only the jobs that depend on it. When the gate fails, those
-jobs are skipped, and GitHub counts a skipped job as passing.
+Require the gate itself, not only the jobs that depend on it. When the gate fails, the
+`test` job in the example is skipped, and GitHub counts a skipped job as passing.
 
 GitHub offers rulesets and branch protection on private repos only with a paid plan. Without
 one the check still runs and shows a failure, but nothing stops a merge.
@@ -248,7 +254,7 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    `pull_request_target` trigger. Do the same on every other branch you keep. If it is a
    workflow's only trigger, delete the workflow or give it another trigger. Where Actions
    settings allow that event, outside pull requests can start those workflows without your
-   approval.
+   approval. If a ruleset requires a check from one of them, update the ruleset first.
 2. In Settings > Actions > General, disable Actions for the repo, and cancel any runs that
    are still going. Delete the repo's secrets for reading other private repos, and revoke
    any of those tokens that nothing else uses.
@@ -278,5 +284,6 @@ outside contributors could otherwise run code on your hosts. Do these in order:
    ```
 
 The workflow changes come last because the gate fails GitHub-hosted jobs for as long as the
-repo is private. Until those pull requests are merged, runs from those branches fail or wait for a runner that is no longer there. The check follows the new visibility from the next event
-onwards.
+repo is private. Until those pull requests are merged, runs from those branches fail or
+wait for a runner that is no longer there. The check follows the new visibility from the next
+event onwards.
