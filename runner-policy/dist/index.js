@@ -7469,6 +7469,13 @@ function publish(sinks, visibility, runtime, result, token) {
 var import_yaml2 = __toESM(require_dist(), 1);
 
 // packages/runner-policy/src/classify.ts
+function matchesLabelPattern(label, patterns) {
+  const value = label.toLowerCase();
+  return patterns.some((raw) => {
+    const pattern = raw.trim().toLowerCase();
+    return pattern.endsWith("*") ? value.startsWith(pattern.slice(0, -1)) : value === pattern;
+  });
+}
 function classify(runsOn, options = {}) {
   let labels = runsOn;
   let group;
@@ -7491,13 +7498,19 @@ function classify(runsOn, options = {}) {
     const known = options.knownLabels ?? ["self-hosted", "pod-host", "mthr-ci"];
     return { class: "self-hosted", unknownLabels: values.filter((label) => !inList(label.toLowerCase(), known)) };
   }
+  const hostedLabel = (label) => /^(ubuntu|windows|macos)-.+/.test(label) || inList(label, options.hostedLabels ?? []);
+  if (group === void 0 && normalized.length > 0 && (options.overflowLabels?.length ?? 0) > 0 && normalized.every((label) => !label.includes("${{") && matchesLabelPattern(label, options.overflowLabels))) {
+    return { class: normalized.every(hostedLabel) ? "github-hosted" : "unknown", optIn: true };
+  }
   if (group === void 0 && normalized.length > 0 && normalized.every(
     (label) => !label.includes("${{") && (/^(ubuntu|windows|macos)-.+/.test(label) || inList(label, options.hostedLabels ?? []))
   )) return { class: "github-hosted" };
   return { class: "unknown" };
 }
-function isClassAllowed(runnerClass, visibility) {
-  return visibility === "public" ? runnerClass === "github-hosted" : (visibility === "private" || visibility === "internal") && runnerClass === "self-hosted";
+function isClassAllowed(runnerClass, visibility, optIn = false) {
+  if (visibility === "public") return runnerClass === "github-hosted";
+  if (visibility !== "private" && visibility !== "internal") return false;
+  return runnerClass === "self-hosted" || optIn;
 }
 
 // packages/runner-policy/src/expressions.ts
@@ -8192,7 +8205,8 @@ function couldBeAllowed(value, visibility, options, budget = { remaining: 256 })
   if (values.some((label) => label === unresolved || isPartial(label))) return true;
   if ((mapping?.group === unresolved || isPartial(mapping?.group)) && (options?.selfHostedGroups?.length ?? 0) > 0) return true;
   const withoutUnknownGroup = mapping?.group === unresolved || isPartial(mapping?.group) ? Object.fromEntries(Object.entries(mapping).filter(([key]) => key !== "group")) : value;
-  return classify(withoutUnknownGroup, options).class === "self-hosted";
+  const classified = classify(withoutUnknownGroup, options);
+  return classified.class === "self-hosted" || "optIn" in classified && !!classified.optIn;
 }
 function inputValue(type, value, dispatch = false) {
   if (possibleValues(value)) return mapPossible(value, (choice) => inputValue(type, choice, dispatch));
@@ -8487,7 +8501,7 @@ async function lint(options) {
               const description = whollyUnresolved ? "runs-on is unresolved" : runner.class === "unknown" ? "runner is unknown" : `${runner.class === "github-hosted" ? "GitHub-hosted" : "self-hosted"} runner in a ${options.visibility} repo`;
               const finding = { file, line: at2, source: activeSource ?? { file, line: at2 }, reason: hasUnresolved(value) && couldBeAllowed(value, options.visibility, options.classifyOptions) ? "unresolved-runner" : "runner", chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(" -> ")} runs on ${display}: ${description}` };
               add(result.jobs, finding);
-              if (!isClassAllowed(runner.class, options.visibility)) report(finding);
+              if (!isClassAllowed(runner.class, options.visibility, "optIn" in runner && !!runner.optIn)) report(finding);
               if (runner.class === "self-hosted" && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(" -> ")} has unknown self-hosted labels: ${runner.unknownLabels.join(", ")}` });
               continue;
             }
@@ -8756,6 +8770,12 @@ function parseConfig(text) {
         config.hostedLabels = list(key, item);
         if (config.hostedLabels.some((entry) => entry.trim().toLowerCase() === "self-hosted")) {
           throw new Error("Invalid hosted-labels entry: self-hosted");
+        }
+        break;
+      case "overflow-labels":
+        config.overflowLabels = list(key, item);
+        if (config.overflowLabels.some((entry) => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === "*")) {
+          throw new Error("Invalid overflow-labels entry: " + config.overflowLabels.find((entry) => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === "*"));
         }
         break;
       case "known-labels":
@@ -9129,7 +9149,7 @@ async function run(deps) {
       entryFiles,
       readFile: (file) => workflows.has(file) ? Promise.resolve(workflows.get(file)) : github.readWorkflow(file),
       readRemote: github.reader,
-      classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels },
+      classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels, overflowLabels: config.overflowLabels },
       allowUnresolved: config.allowUnresolved,
       requireShaPins: config.pins,
       unavailable: "error"

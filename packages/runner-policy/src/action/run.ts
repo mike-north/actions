@@ -39,7 +39,7 @@ export async function run(deps: Dependencies): Promise<number> {
       entryFiles,
       readFile: file => workflows.has(file) ? Promise.resolve(workflows.get(file)) : github.readWorkflow(file),
       readRemote: github.reader,
-      classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels },
+      classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels, overflowLabels: config.overflowLabels },
       allowUnresolved: config.allowUnresolved,
       requireShaPins: config.pins,
       unavailable: 'error',

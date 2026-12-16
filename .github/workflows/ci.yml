@@ -27,8 +27,8 @@ jobs:
       - name: Check committed bundle
         run: |
           pnpm bundle
-          if ! git diff --exit-code -- runner-policy/dist || [ -n "$(git ls-files --others --exclude-standard runner-policy/dist)" ]; then
-            echo "Run pnpm bundle and commit runner-policy/dist"
+          if ! git diff --exit-code -- runner-policy/dist choose-runner/dist overflow-router/dist || [ -n "$(git ls-files --others --exclude-standard runner-policy/dist choose-runner/dist overflow-router/dist)" ]; then
+            echo "Run pnpm bundle and commit the dist folders"
             exit 1
           fi
   actionlint:

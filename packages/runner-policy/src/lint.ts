@@ -74,7 +74,8 @@ function couldBeAllowed(value: unknown, visibility: Visibility, options?: Classi
   if (values.some(label => label === unresolved || isPartial(label))) return true;
   if ((mapping?.group === unresolved || isPartial(mapping?.group)) && (options?.selfHostedGroups?.length ?? 0) > 0) return true;
   const withoutUnknownGroup = mapping?.group === unresolved || isPartial(mapping?.group) ? Object.fromEntries(Object.entries(mapping!).filter(([key]) => key !== 'group')) : value;
-  return classify(withoutUnknownGroup, options).class === 'self-hosted';
+  const classified = classify(withoutUnknownGroup, options);
+  return classified.class === 'self-hosted' || 'optIn' in classified && !!classified.optIn;
 }
 function inputValue(type: unknown, value: unknown, dispatch = false): unknown {
   if (possibleValues(value)) return mapPossible(value, choice => inputValue(type, choice, dispatch));
@@ -318,7 +319,7 @@ export async function lint(options: LintOptions): Promise<LintResult> {
           const description = whollyUnresolved ? 'runs-on is unresolved' : runner.class === 'unknown' ? 'runner is unknown' : `${runner.class === 'github-hosted' ? 'GitHub-hosted' : 'self-hosted'} runner in a ${options.visibility} repo`;
           const finding: Finding = { file, line: at, source: activeSource ?? { file, line: at }, reason: hasUnresolved(value) && couldBeAllowed(value, options.visibility, options.classifyOptions) ? 'unresolved-runner' : 'runner', chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(' -> ')} runs on ${display}: ${description}` };
           add(result.jobs, finding);
-          if (!isClassAllowed(runner.class, options.visibility)) report(finding);
+          if (!isClassAllowed(runner.class, options.visibility, 'optIn' in runner && !!runner.optIn)) report(finding);
           if (runner.class === 'self-hosted' && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(' -> ')} has unknown self-hosted labels: ${runner.unknownLabels.join(', ')}` });
           continue;
         }

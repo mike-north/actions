@@ -92,3 +92,21 @@ test('runtime checks every visibility and environment combination', () => {
     }
   }
 });
+
+test('overflow labels are allowed in private repos only when opted in, and never in public repos', () => {
+  const overflowLabels = ['ubuntu-*', 'ubicloud-*', 'Blacksmith-*'];
+  const optedIn = classify(['ubicloud-standard-8'], { overflowLabels });
+  assert.deepEqual(optedIn, { class: 'unknown', optIn: true });
+  assert.equal(isClassAllowed(optedIn.class, 'private', 'optIn' in optedIn && optedIn.optIn), true);
+  assert.equal(isClassAllowed(optedIn.class, 'internal', true), true);
+  assert.equal(isClassAllowed(optedIn.class, 'public', true), false);
+  const hosted = classify('ubuntu-slim', { overflowLabels });
+  assert.deepEqual(hosted, { class: 'github-hosted', optIn: true });
+  assert.equal(isClassAllowed(hosted.class, 'public', true), true);
+  // Not opted in, partly opted in, groups, or expressions stay disallowed in private repos.
+  for (const value of ['ubicloud-standard-8', ['ubicloud-standard-2', 'custom'], { group: 'g', labels: 'ubicloud-x' }, 'ubicloud-${{ x }}']) {
+    const result = classify(value, value === 'ubicloud-standard-8' ? {} : { overflowLabels });
+    assert.equal(isClassAllowed(result.class, 'private', 'optIn' in result && !!result.optIn), false, JSON.stringify(value));
+  }
+  assert.equal(isClassAllowed('github-hosted', 'private'), false);
+});

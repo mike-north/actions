@@ -9,7 +9,7 @@
     "build": "pnpm -r build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck",
-    "bundle": "esbuild packages/runner-policy/src/action/main.ts --bundle --platform=node --target=node24 --format=cjs --outfile=runner-policy/dist/index.js"
+    "bundle": "esbuild packages/runner-policy/src/action/main.ts --bundle --platform=node --target=node24 --format=cjs --outfile=runner-policy/dist/index.js && esbuild packages/runner-routing/src/choose-main.ts --bundle --platform=node --target=node24 --format=cjs --outfile=choose-runner/dist/index.js && esbuild packages/runner-routing/src/overflow-main.ts --bundle --platform=node --target=node24 --format=cjs --outfile=overflow-router/dist/index.js"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

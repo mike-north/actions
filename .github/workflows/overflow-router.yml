@@ -1,0 +1,29 @@
+# Runs on GitHub-hosted runners only (this repo is public: see docs/security.md).
+# Does nothing until the repository variable OVERFLOW_ORG and the secret OVERFLOW_ROUTER_TOKEN exist.
+name: overflow router
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        type: boolean
+        default: true
+permissions:
+  contents: read
+concurrency:
+  group: overflow-router
+jobs:
+  route:
+    if: vars.OVERFLOW_ORG != ''
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./overflow-router
+        with:
+          token: ${{ secrets.OVERFLOW_ROUTER_TOKEN }}
+          owner: ${{ vars.OVERFLOW_ORG }}
+          allowance: ${{ vars.OVERFLOW_ALLOWANCE }}
+          unit: ${{ vars.OVERFLOW_UNIT || 'usd' }}
+          dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run || 'false' }}

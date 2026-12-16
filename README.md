@@ -44,12 +44,46 @@ Policy exceptions are configured only in `.github/runner-policy.yml` at the pull
 
 - `hosted-labels`: additional GitHub-hosted labels.
 - `known-labels`: self-hosted labels, replacing the default list.
+- `overflow-labels`: labels a private or internal repo may use besides self-hosted ones, exact or ending in `*` (for example `ubuntu-*`, `ubicloud-*`, `blacksmith-*`). It never loosens public repos, where only GitHub-hosted labels pass, and it cannot include `self-hosted`.
 - `allow-unresolved`: exceptions as `file.yml:job-id` entries.
 - `require-sha-pins` sets pin enforcement to `off`, `warn`, or `error`. The default is `warn`.
 
 The workflows checked are those at the commit that triggered the run (`GITHUB_SHA`). Run the check on `pull_request`, because `pull_request_target` runs at the base branch and would not see the changes a pull request proposes.
 
 There are no inputs for loosening policy. A changed workflow runs once before this check can fail it. Manual-run free text inputs are checked at their default values only.
+
+## choose-runner
+
+Turns "which provider?" into `runs-on` JSON, so every repo switches between GitHub-hosted, overflow (Ubicloud or Blacksmith) and self-hosted runners the same way. Order: override, then `overflow-active` (`true` picks overflow labels, `false` picks hosted labels), then `fallback`. All inputs are optional, and each is a label or a JSON label array.
+
+```yaml
+jobs:
+  plan:
+    runs-on: ubuntu-slim
+    outputs:
+      heavy_runner: ${{ steps.runner.outputs.heavy_runner }}
+    steps:
+      - id: runner
+        uses: mike-north/actions/choose-runner@<40-char sha> # vX.Y.Z
+        with:
+          overflow-active: ${{ vars.CI_OVERFLOW_ACTIVE }}
+          fallback: '["self-hosted","pod-host"]'
+  test:
+    needs: plan
+    runs-on: ${{ fromJSON(needs.plan.outputs.heavy_runner) }}
+```
+
+Inputs: `light-override`, `heavy-override`, `overflow-active`, `hosted-light` (`ubuntu-slim`), `hosted-heavy` (`ubuntu-latest`), `overflow-light` (`ubicloud-standard-2`), `overflow-heavy` (`ubicloud-standard-8`), `fallback`. Outputs: `light_runner`, `heavy_runner`. To use Blacksmith, change the overflow label inputs only. The `plan` job itself needs a runner that policy allows, so keep it on a self-hosted label in private repos.
+
+A private repo that uses hosted or overflow labels must opt in with `overflow-labels` in `.github/runner-policy.yml` (see runner-policy). The `plan` job's `fromJSON(...)` expression is unresolved to the linter, so list that job under `allow-unresolved`.
+
+## overflow-router
+
+Sets the organization variable `CI_OVERFLOW_ACTIVE` to `true` once this month's GitHub-hosted Actions usage reaches the included allowance, and to `false` otherwise (so it resets itself when the month changes). It reads `GET /organizations/{org}/settings/billing/usage/summary` for the current UTC month, filtered to the `actions` product. Usage counts as gross dollars (`unit: usd`) or gross minutes (`unit: minutes`), and overflow also starts if anything is billed (`netAmount > 0`). If the billing lookup or the write fails, the variable is left as it was and the run fails, which is the alert.
+
+`.github/workflows/overflow-router.yml` runs it every 15 minutes on a GitHub-hosted runner. It does nothing until the repository variable `OVERFLOW_ORG` is set. Also set `OVERFLOW_ALLOWANCE` (and `OVERFLOW_UNIT` if you count minutes) as variables, and the secret `OVERFLOW_ROUTER_TOKEN`. Run it by hand with `dry-run` first. The token needs organization Administration (read) for billing and organization Variables (write). A GitHub App installation token is preferred; a fine-grained PAT also works. The secret lives only in this repo and is only used by scheduled and manual runs. Overshoot is at most one interval. Scheduled workflows on a public repo are disabled after 60 days without repository activity, so a commit or a manual run now and then keeps it going.
+
+Not yet verified against a real billing account: the enterprise-level endpoint (`/enterprises/{ent}/settings/billing/usage`) is not used, only the organization one; whether `grossQuantity` already includes runner-size multipliers; and whether included minutes appear as discount lines. Run the workflow with `dry-run` and read the log before relying on it.
 
 ## Development
 
