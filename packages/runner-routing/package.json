@@ -1,0 +1,11 @@
+{
+  "name": "@mike-north/runner-routing",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "rm -rf build && tsc -p tsconfig.json && ls build/test/*.test.js > /dev/null && node --test build/test/*.test.js"
+  }
+}

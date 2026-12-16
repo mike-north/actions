@@ -1,0 +1,31 @@
+name: Overflow router
+description: Set an org Actions variable once GitHub-hosted usage passes the included allowance
+inputs:
+  token:
+    description: GitHub App installation token or fine-grained PAT with organization Administration read and Variables write
+    required: true
+  owner:
+    description: Organization that owns the billing and the variable
+    required: true
+  allowance:
+    description: Included allowance for the month, in the chosen unit
+    required: true
+  unit:
+    description: usd or minutes
+    default: usd
+  variable:
+    description: Organization variable to write
+    default: CI_OVERFLOW_ACTIVE
+  dry-run:
+    description: Log the decision without writing the variable
+    default: 'false'
+outputs:
+  active:
+    description: Whether overflow is active
+  changed:
+    description: Whether the variable value changed
+  used:
+    description: Usage counted against the allowance
+runs:
+  using: node24
+  main: dist/index.js

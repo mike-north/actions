@@ -1,0 +1,35 @@
+name: Choose runner
+description: Turn override, overflow state and fallback into runs-on JSON for light and heavy jobs
+inputs:
+  light-override:
+    description: JSON label or label array that wins for light jobs when non-empty
+    default: ''
+  heavy-override:
+    description: JSON label or label array that wins for heavy jobs when non-empty
+    default: ''
+  overflow-active:
+    description: "true or false, usually vars.CI_OVERFLOW_ACTIVE. Empty means nothing is configured and fallback applies"
+    default: ''
+  hosted-light:
+    default: ubuntu-slim
+    description: Label or JSON array for light jobs on GitHub-hosted runners
+  hosted-heavy:
+    default: ubuntu-latest
+    description: Label or JSON array for heavy jobs on GitHub-hosted runners
+  overflow-light:
+    default: ubicloud-standard-2
+    description: Label or JSON array for light jobs on the overflow provider
+  overflow-heavy:
+    default: ubicloud-standard-8
+    description: Label or JSON array for heavy jobs on the overflow provider
+  fallback:
+    description: Label or JSON array used for both sizes when overflow-active is empty, such as a repo's self-hosted labels
+    default: ''
+outputs:
+  light_runner:
+    description: JSON for runs-on of light jobs
+  heavy_runner:
+    description: JSON for runs-on of heavy jobs
+runs:
+  using: node24
+  main: dist/index.js

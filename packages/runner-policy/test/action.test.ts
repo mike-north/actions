@@ -290,6 +290,21 @@ test('config accepts bounded aliases and replaces the default known label list',
   assert.match(f.report.warnings[0].message, /unknown self-hosted labels: pod-host$/);
 });
 
+test('overflow-labels from the base config let a private repo use opted-in hosted labels only', async () => {
+  const run = (config: string | undefined, runner: string) => fixture({
+    env: { INPUT_MODE: 'private', RUNNER_ENVIRONMENT: 'self-hosted' },
+    event: { repository: { visibility: 'private' }, pull_request: { base: { sha: base } } },
+    config, workflow: workflow.replace('ubuntu-latest', runner),
+  });
+  const ok = run('overflow-labels: [ubuntu-*, ubicloud-*]', '[ubicloud-standard-8]');
+  assert.equal(await ok.execute(), 0);
+  assert.equal(await run(undefined, '[ubicloud-standard-8]').execute(), 1);
+  assert.equal(await run('overflow-labels: [ubuntu-*]', '[ubicloud-standard-8]').execute(), 1);
+  const bad = run('overflow-labels: [self-hosted*]', 'self-hosted');
+  assert.equal(await bad.execute(), 1);
+  assert.match(bad.logs.join('\n'), /Invalid overflow-labels entry/);
+});
+
 for (const basePins of ['off', 'warn', 'error'] as const) {
   for (const input of ['', 'off', 'warn', 'error'] as const) {
     test(`base pins ${basePins} with input ${input || '(empty)'}`, async () => {

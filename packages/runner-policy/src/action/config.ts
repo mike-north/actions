@@ -7,6 +7,7 @@ import { isPinLevel, isRecord, pinLevels, type Pins, type readInputs } from './i
 interface Config {
   hostedLabels?: string[];
   knownLabels?: string[];
+  overflowLabels?: string[];
   allowUnresolved?: string[];
   pins: Pins;
 }
@@ -48,6 +49,12 @@ function parseConfig(text: string): Config {
         config.hostedLabels = list(key, item);
         if (config.hostedLabels.some(entry => entry.trim().toLowerCase() === 'self-hosted')) {
           throw new Error('Invalid hosted-labels entry: self-hosted');
+        }
+        break;
+      case 'overflow-labels':
+        config.overflowLabels = list(key, item);
+        if (config.overflowLabels.some(entry => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === '*')) {
+          throw new Error('Invalid overflow-labels entry: ' + config.overflowLabels.find(entry => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === '*'));
         }
         break;
       case 'known-labels':
