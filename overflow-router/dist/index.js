@@ -54,7 +54,7 @@ async function route(deps) {
   const changed = previous !== value;
   deps.log(`Actions usage ${usage.used} of ${deps.allowance} ${deps.unit}, net billed ${usage.netAmount}: ${deps.variable} ${previous ?? "(unset)"} -> ${value}${changed ? "" : " (unchanged)"}`);
   if (changed && !deps.dryRun) {
-    const response = previous === void 0 ? await api(deps, "POST", `/orgs/${owner}/actions/variables`, { name: deps.variable, value, visibility: "all" }) : await api(deps, "PATCH", `/orgs/${owner}/actions/variables/${name}`, { value });
+    const response = previous === void 0 ? await api(deps, "POST", `/orgs/${owner}/actions/variables`, { name: deps.variable, value, visibility: "private" }) : await api(deps, "PATCH", `/orgs/${owner}/actions/variables/${name}`, { value });
     if (!response.ok) throw new Error(`Writing variable ${deps.variable} failed with HTTP ${response.status}; the token needs organization Variables: write`);
   } else if (changed) deps.log("Dry run: variable not written");
   return { active, previous, changed, used: usage.used, netAmount: usage.netAmount };

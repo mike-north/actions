@@ -75,7 +75,7 @@ jobs:
 
 Inputs: `light-override`, `heavy-override`, `overflow-active`, `hosted-light` (`ubuntu-slim`), `hosted-heavy` (`ubuntu-latest`), `overflow-light` (`ubicloud-standard-2`), `overflow-heavy` (`ubicloud-standard-8`), `fallback`. Outputs: `light_runner`, `heavy_runner`. To use Blacksmith, change the overflow label inputs only. The `plan` job itself needs a runner that policy allows, so keep it on a self-hosted label in private repos.
 
-A private repo that uses hosted or overflow labels must opt in with `overflow-labels` in `.github/runner-policy.yml` (see runner-policy). The `plan` job's `fromJSON(...)` expression is unresolved to the linter, so list that job under `allow-unresolved`.
+Do not use `choose-runner` in public repos: overrides come from repo variables the linter cannot see. The runtime check in `runner-policy` still requires private repos to run its gate job on a self-hosted runner, so keep the gate on the fallback labels. A private repo that uses hosted or overflow labels must opt in with `overflow-labels` in `.github/runner-policy.yml` (see runner-policy). The `plan` job's `fromJSON(...)` expression is unresolved to the linter, so list that job under `allow-unresolved`.
 
 ## overflow-router
 

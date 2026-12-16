@@ -80,7 +80,7 @@ export async function route(deps: RouterDeps): Promise<RouterResult> {
   deps.log(`Actions usage ${usage.used} of ${deps.allowance} ${deps.unit}, net billed ${usage.netAmount}: ${deps.variable} ${previous ?? '(unset)'} -> ${value}${changed ? '' : ' (unchanged)'}`);
   if (changed && !deps.dryRun) {
     const response = previous === undefined
-      ? await api(deps, 'POST', `/orgs/${owner}/actions/variables`, { name: deps.variable, value, visibility: 'all' })
+      ? await api(deps, 'POST', `/orgs/${owner}/actions/variables`, { name: deps.variable, value, visibility: 'private' })
       : await api(deps, 'PATCH', `/orgs/${owner}/actions/variables/${name}`, { value });
     if (!response.ok) throw new Error(`Writing variable ${deps.variable} failed with HTTP ${response.status}; the token needs organization Variables: write`);
   } else if (changed) deps.log('Dry run: variable not written');

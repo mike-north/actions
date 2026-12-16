@@ -38,7 +38,7 @@ test('creates the variable when missing and queries the current month', async ()
   const result = await route(s.deps);
   assert.equal(result.active, true);
   assert.match(s.calls[0]!.path, /^\/organizations\/acme\/settings\/billing\/usage\/summary\?year=2026&month=12&product=actions$/);
-  assert.deepEqual(s.calls.at(-1), { method: 'POST', path: '/orgs/acme/actions/variables', body: { name: 'CI_OVERFLOW_ACTIVE', value: 'true', visibility: 'all' } });
+  assert.deepEqual(s.calls.at(-1), { method: 'POST', path: '/orgs/acme/actions/variables', body: { name: 'CI_OVERFLOW_ACTIVE', value: 'true', visibility: 'private' } });
 });
 
 test('resets to false in a new month by patching', async () => {
