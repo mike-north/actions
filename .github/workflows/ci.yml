@@ -47,6 +47,66 @@ jobs:
           [[ "$NX_DB_NAME" == ci ]]
           [[ "$NX_CACHE_DIRECTORY" == "$NX_ROOT/cache" ]]
           [[ "$NX_WORKSPACE_DATA_DIRECTORY" == "$NX_ROOT/workspace-data" ]]
+  nx-cache-portability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        nx: ['22.1.3', '24.1.1']
+    env:
+      NX_DAEMON: 'false'
+      NX_VERSION: ${{ matrix.nx }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./setup-ts-monorepo
+      - name: Exercise cache on a different machine ID
+        shell: bash
+        env:
+          ACTION_DIR: ${{ github.workspace }}/setup-ts-monorepo
+          TEST_ROOT: ${{ runner.temp }}/nx-portability
+          NX_ROOT: ${{ runner.temp }}/nx
+        run: |
+          set -euo pipefail
+          mkdir -p "$TEST_ROOT/workspace"
+          cd "$TEST_ROOT/workspace"
+          printf '{"name":"nx-cache-test","private":true,"version":"1.0.0"}\n' > package.json
+          npm install --no-audit --no-fund "nx@$NX_VERSION"
+          printf '{"nx":{}}\n' > nx.json
+          printf '{"name":"demo","targets":{"build":{"command":"node task.cjs","cache":true,"outputs":["{workspaceRoot}/output"]}}}\n' > project.json
+          cat > task.cjs <<'JS'
+          const fs = require('node:fs');
+          fs.appendFileSync(process.env.TEST_ROOT + '/executions', 'run\n');
+          fs.mkdirSync('output', { recursive: true });
+          fs.writeFileSync('output/result', 'built');
+          JS
+          rm -rf "$NX_ROOT"
+          mkdir -p "$NX_CACHE_DIRECTORY" "$NX_WORKSPACE_DATA_DIRECTORY"
+          touch "$NX_CACHE_DIRECTORY/stale" "$NX_WORKSPACE_DATA_DIRECTORY/one.db" "$NX_WORKSPACE_DATA_DIRECTORY/two.db"
+          bash "$ACTION_DIR/prepare-nx-db.sh"
+          test ! -e "$NX_CACHE_DIRECTORY/stale"
+          test ! -e "$NX_WORKSPACE_DATA_DIRECTORY/one.db"
+          test ! -e "$NX_WORKSPACE_DATA_DIRECTORY/two.db"
+          ./node_modules/.bin/nx run demo:build --outputStyle=static
+          test "$(wc -l < "$TEST_ROOT/executions")" -eq 1
+          cp -a "$NX_ROOT" "$TEST_ROOT/snapshot"
+          new_id=0123456789abcdef0123456789abcdef
+          printf '%s\n' "$new_id" | sudo tee /etc/machine-id > /dev/null
+          printf '%s\n' "$new_id" | sudo tee /var/lib/dbus/machine-id > /dev/null
+          if [[ "$NX_VERSION" == 22.1.3 ]]; then
+            find "$NX_WORKSPACE_DATA_DIRECTORY" -maxdepth 1 -type l -name '*.db' -delete
+            rm -rf output
+            ./node_modules/.bin/nx run demo:build --outputStyle=static
+            test "$(wc -l < "$TEST_ROOT/executions")" -eq 2
+            rm -rf "$NX_ROOT"
+            cp -a "$TEST_ROOT/snapshot" "$NX_ROOT"
+          fi
+          rm -rf output
+          before=$(wc -l < "$TEST_ROOT/executions")
+          bash "$ACTION_DIR/prepare-nx-db.sh"
+          ./node_modules/.bin/nx run demo:build --outputStyle=static
+          test -f output/result
+          test "$(wc -l < "$TEST_ROOT/executions")" -eq "$before"
   actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 5

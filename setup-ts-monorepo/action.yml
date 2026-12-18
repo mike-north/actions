@@ -17,7 +17,7 @@ inputs:
     description: Nx database name
     default: ci
   cache-key-prefix:
-    description: Nx cache partition or version
+    description: Manual Nx cache version
     default: ''
   ts-versions-path:
     description: TypeScript versions cache path (empty disables caching)
@@ -33,17 +33,9 @@ runs:
       shell: bash
       env:
         NODE_VERSION: ${{ inputs.node-version }}
-      run: |
-        if [[ -n "$NODE_VERSION" ]]; then
-          echo "version=$NODE_VERSION" >> "$GITHUB_OUTPUT"
-        elif [[ -f .node-version ]]; then
-          echo 'file=.node-version' >> "$GITHUB_OUTPUT"
-        elif [[ -f .nvmrc ]]; then
-          echo 'file=.nvmrc' >> "$GITHUB_OUTPUT"
-        else
-          echo '::error::Set node-version or provide .node-version or .nvmrc' >&2
-          exit 1
-        fi
+        INSTALL: ${{ inputs.install }}
+        NX_DATABASE: ${{ inputs.nx-db-name }}
+      run: bash "$GITHUB_ACTION_PATH/select-node.sh"
     - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
@@ -56,28 +48,36 @@ runs:
       env:
         NX_TEMP_ROOT: ${{ runner.temp }}/nx
         NX_DATABASE: ${{ inputs.nx-db-name }}
-      run: |
-        # Nx tracks artifacts in a machine-named workspace database; persist both
-        # directories and fix the DB name so fresh runners recognize restored artifacts.
-        # Explicit paths also avoid Nx 24's default cache location under ~/.nx.
-        echo "NX_DB_NAME=$NX_DATABASE" >> "$GITHUB_ENV"
-        echo "NX_CACHE_DIRECTORY=$NX_TEMP_ROOT/cache" >> "$GITHUB_ENV"
-        echo "NX_WORKSPACE_DATA_DIRECTORY=$NX_TEMP_ROOT/workspace-data" >> "$GITHUB_ENV"
+      run: bash "$GITHUB_ACTION_PATH/configure-nx.sh"
+    - name: Compute Nx cache key
+      id: nx-key
+      shell: bash
+      env:
+        WORKFLOW: ${{ github.workflow }}
+        JOB: ${{ github.job }}
+        MATRIX: ${{ toJSON(matrix || fromJSON('{}')) }}
+        PREFIX: ${{ inputs.cache-key-prefix }}
+      run: node "$GITHUB_ACTION_PATH/cache-key.cjs" nx
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/nx
-        key: nx-${{ runner.os }}-${{ github.job }}-${{ inputs.cache-key-prefix }}-${{ github.sha }}
+        path: |
+          ${{ runner.temp }}/nx/cache
+          ${{ runner.temp }}/nx/workspace-data/*.db
+          ${{ runner.temp }}/nx/workspace-data/*.db-wal
+          ${{ runner.temp }}/nx/workspace-data/*.db-shm
+        key: nx-${{ runner.os }}-${{ steps.nx-key.outputs.digest }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          nx-${{ runner.os }}-${{ github.job }}-${{ inputs.cache-key-prefix }}-
+          nx-${{ runner.os }}-${{ steps.nx-key.outputs.digest }}-
+    - name: Prepare Nx database
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/prepare-nx-db.sh"
     - name: Hash TypeScript versions range
       if: inputs.ts-versions-path != ''
       id: ts-range
       shell: bash
       env:
         TS_RANGE: ${{ inputs.ts-versions-range }}
-      run: |
-        hash=$(node -e 'process.stdout.write(require("node:crypto").createHash("sha256").update(process.env.TS_RANGE).digest("hex"))')
-        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+      run: node "$GITHUB_ACTION_PATH/cache-key.cjs" ts
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       if: inputs.ts-versions-path != ''
       with:
@@ -90,6 +90,4 @@ runs:
       shell: bash
       env:
         INSTALL_ARGS: ${{ inputs.install-args }}
-      run: |
-        read -r -a args <<< "$INSTALL_ARGS"
-        pnpm install --frozen-lockfile "${args[@]}"
+      run: bash "$GITHUB_ACTION_PATH/install.sh"

@@ -103,11 +103,13 @@ Inputs are optional:
 - `install`: defaults to `true`; set to `false` to skip installation.
 - `install-args`: extra whitespace-separated words passed to `pnpm install --frozen-lockfile`.
 - `nx-db-name`: Nx database name, default `ci`.
-- `cache-key-prefix`: partition or manual version for the Nx cache.
+- `cache-key-prefix`: manual version for the Nx cache.
 - `ts-versions-path`: path to cache TypeScript versions; empty disables this cache.
 - `ts-versions-range`: range hashed into the TypeScript versions cache key.
 
-The Nx cache stores both artifacts and workspace data under `runner.temp/nx`, with a fixed database name so a fresh runner can recognize restored artifacts. The key includes the OS, job ID, prefix and commit SHA; restore keys reuse earlier commits. The job ID already separates jobs. Matrix legs of one job need distinct `cache-key-prefix` values to save their own results; the prefix also serves as a manual cache version. TypeScript versions use an OS and range hash key, with an OS prefix fallback.
+The Nx cache stores artifacts and database files under `runner.temp/nx`. Some Nx versions, including 22, ignore `NX_DB_NAME` and use a machine ID, so on Linux the action links that name to the portable database. Cache reuse does not depend on Nx honoring the variable. If multiple unexpected databases are restored, the action warns and starts with a cold Nx cache; an unusable machine ID skips the link with a warning.
+
+The Nx key separates workflows, jobs and matrix legs automatically, and includes the commit and run attempt so each execution can save its results. Restore keys reuse earlier results from the same workflow, job, matrix and `cache-key-prefix`; change the prefix to start a new cache version. TypeScript versions use an OS and range hash key, with an OS prefix fallback.
 
 ## Development
 
