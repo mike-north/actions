@@ -31,6 +31,22 @@ jobs:
             echo "Run pnpm bundle and commit the dist folders"
             exit 1
           fi
+  setup-ts-monorepo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./setup-ts-monorepo
+      - name: Verify setup
+        shell: bash
+        env:
+          NX_ROOT: ${{ runner.temp }}/nx
+        run: |
+          [[ "$(node -p "process.versions.node.split('.')[0]")" == "$(cat .node-version)" ]]
+          test -x node_modules/.bin/tsc
+          [[ "$NX_DB_NAME" == ci ]]
+          [[ "$NX_CACHE_DIRECTORY" == "$NX_ROOT/cache" ]]
+          [[ "$NX_WORKSPACE_DATA_DIRECTORY" == "$NX_ROOT/workspace-data" ]]
   actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -85,6 +85,30 @@ Sets the organization variable `CI_OVERFLOW_ACTIVE` to `true` once this month's 
 
 Not yet verified against a real billing account: the enterprise-level endpoint (`/enterprises/{ent}/settings/billing/usage`) is not used, only the organization one; whether `grossQuantity` already includes runner-size multipliers; and whether included minutes appear as discount lines. Run the workflow with `dry-run` and read the log before relying on it.
 
+## setup-ts-monorepo
+
+Set up pnpm from `packageManager`, Node.js, and caches before installing dependencies:
+
+```yaml
+- uses: actions/checkout@v4
+- uses: mike-north/actions/setup-ts-monorepo@<40-char sha> # vX.Y.Z
+  with:
+    cache-key-prefix: node-22
+```
+
+Inputs are optional:
+
+- `node-version`: Node.js version. If empty, the action uses `.node-version`, then `.nvmrc`, or fails if neither exists.
+- `cache-dependency-path`: lockfile path passed to setup-node's pnpm cache.
+- `install`: defaults to `true`; set to `false` to skip installation.
+- `install-args`: extra whitespace-separated words passed to `pnpm install --frozen-lockfile`.
+- `nx-db-name`: Nx database name, default `ci`.
+- `cache-key-prefix`: partition or manual version for the Nx cache.
+- `ts-versions-path`: path to cache TypeScript versions; empty disables this cache.
+- `ts-versions-range`: range hashed into the TypeScript versions cache key.
+
+The Nx cache stores both artifacts and workspace data under `runner.temp/nx`, with a fixed database name so a fresh runner can recognize restored artifacts. The key includes the OS, job ID, prefix and commit SHA; restore keys reuse earlier commits. The job ID already separates jobs. Matrix legs of one job need distinct `cache-key-prefix` values to save their own results; the prefix also serves as a manual cache version. TypeScript versions use an OS and range hash key, with an OS prefix fallback.
+
 ## Development
 
 ```sh
