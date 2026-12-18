@@ -89,6 +89,11 @@ jobs:
           test ! -e "$NX_WORKSPACE_DATA_DIRECTORY/two.db"
           ./node_modules/.bin/nx run demo:build --outputStyle=static
           test "$(wc -l < "$TEST_ROOT/executions")" -eq 1
+          rm -rf output
+          bash "$ACTION_DIR/prepare-nx-db.sh"
+          ./node_modules/.bin/nx run demo:build --outputStyle=static
+          test -f output/result
+          test "$(wc -l < "$TEST_ROOT/executions")" -eq 1
           cp -a "$NX_ROOT" "$TEST_ROOT/snapshot"
           new_id=0123456789abcdef0123456789abcdef
           printf '%s\n' "$new_id" | sudo tee /etc/machine-id > /dev/null

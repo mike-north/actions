@@ -10,33 +10,48 @@ fi
 mkdir -p "$NX_WORKSPACE_DATA_DIRECTORY"
 cd "$NX_WORKSPACE_DATA_DIRECTORY"
 shopt -s nullglob
-canonical="$NX_DB_NAME.db"
-
 # A previous runner's machine link must not be mistaken for a real database.
 for db in *.db; do
   if [[ -L "$db" ]]; then rm -- "$db"; fi
 done
 
-# Nx can replace the machine link with a new database during a version upgrade.
-# Discard ambiguous state instead of associating a WAL with the wrong database.
-others=()
+# Preflight all moves before changing anything, so WAL files stay paired.
+sources=()
+targets=()
+collision=false
 for db in *.db; do
-  if [[ -f "$db" && "$db" != "$canonical" ]]; then others+=("$db"); fi
+  [[ -f "$db" ]] || continue
+  name=${db%.db}
+  if [[ "$name" == "$NX_DB_NAME" ]]; then continue; fi
+  if [[ "$name" == "$NX_DB_NAME"-* ]]; then
+    version=${name#"$NX_DB_NAME"}
+    if [[ "$version" =~ ^-v[0-9]+$ ]]; then continue; fi
+  fi
+  version=''
+  if [[ "$name" =~ ^(.+)(-v[0-9]+)$ ]]; then version=${BASH_REMATCH[2]}; fi
+  target="$NX_DB_NAME$version.db"
+  if [[ -e "$target" ]]; then collision=true; fi
+  for existing in "${targets[@]}"; do
+    if [[ "$existing" == "$target" ]]; then collision=true; fi
+  done
+  sources+=("$db")
+  targets+=("$target")
 done
-if (( ${#others[@]} > 1 )); then
-  echo '::warning::Multiple noncanonical Nx databases found; starting with a cold Nx cache' >&2
+if [[ "$collision" == true ]]; then
+  echo '::warning::Conflicting Nx databases found; starting with a cold Nx cache' >&2
   if [[ -d "${NX_CACHE_DIRECTORY:-}" ]]; then
     find "$NX_CACHE_DIRECTORY" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
   fi
   find . -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-  others=()
-fi
-if (( ${#others[@]} == 1 )); then
-  source_db=${others[0]}
-  rm -f -- "$canonical-wal" "$canonical-shm"
-  mv -f -- "$source_db" "$canonical"
-  for suffix in -wal -shm; do
-    if [[ -e "$source_db$suffix" ]]; then mv -f -- "$source_db$suffix" "$canonical$suffix"; fi
+else
+  for i in "${!sources[@]}"; do
+    source_db=${sources[$i]}
+    target=${targets[$i]}
+    rm -f -- "$target-wal" "$target-shm"
+    mv -- "$source_db" "$target"
+    for sidecar in -wal -shm; do
+      if [[ -e "$source_db$sidecar" ]]; then mv -- "$source_db$sidecar" "$target$sidecar"; fi
+    done
   done
 fi
 
@@ -50,6 +65,20 @@ if [[ ! $machine_id =~ ^[A-Za-z0-9._-]+$ ]]; then
   echo '::warning::Invalid machine ID; skipping the Nx database link' >&2
   exit 0
 fi
-if [[ "$machine_id.db" != "$canonical" ]]; then
-  ln -s -- "$canonical" "$machine_id.db"
-fi
+for db in *.db; do
+  [[ -f "$db" ]] || continue
+  name=${db%.db}
+  if [[ "$name" == "$NX_DB_NAME" ]]; then
+    version=''
+  else
+    version=${name#"$NX_DB_NAME"}
+    [[ "$version" =~ ^-v[0-9]+$ ]] || continue
+  fi
+  link="$machine_id$version.db"
+  if [[ "$link" == "$db" ]]; then continue; fi
+  if [[ -e "$link" || -L "$link" ]]; then
+    echo '::warning::Nx database link name is already in use; skipping the link' >&2
+    continue
+  fi
+  ln -s -- "$db" "$link"
+done
