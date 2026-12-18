@@ -4,6 +4,10 @@ if [[ "$NODE_VERSION" == *$'\n'* || "$NODE_VERSION" == *$'\r'* ]]; then
   echo '::error::node-version must not contain a newline or carriage return' >&2
   exit 1
 fi
+if [[ -n "$NODE_VERSION" && -z "${NODE_VERSION//[[:space:]]/}" ]]; then
+  echo '::error::node-version must not be whitespace-only' >&2
+  exit 1
+fi
 if [[ "$INSTALL" != true && "$INSTALL" != false ]]; then
   echo '::error::install must be exactly true or false' >&2
   exit 1
