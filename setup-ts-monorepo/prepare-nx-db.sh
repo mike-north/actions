@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ ! ${NX_DB_NAME:-} =~ ^[A-Za-z0-9._-]+$ ]]; then
-  echo '::error::nx-db-name must contain only letters, digits, dots, underscores, and hyphens' >&2
+if [[ ! ${NX_DB_NAME:-} =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]]; then
+  echo '::error::nx-db-name must use only letters, digits, dots, underscores, and hyphens and must not start with a dot' >&2
   exit 1
 fi
 [[ $(uname -s) == Linux ]] || exit 0

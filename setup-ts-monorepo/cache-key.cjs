@@ -9,10 +9,10 @@ const canonicalize = (value) => {
   return value;
 };
 if (process.argv[2] === 'nx') {
-  const { WORKFLOW_REF, JOB, MATRIX, PREFIX } = process.env;
+  const { WORKFLOW_REF, JOB, MATRIX, JOB_INDEX, PREFIX } = process.env;
   const workflow = WORKFLOW_REF.slice(0, WORKFLOW_REF.lastIndexOf('@'));
   const matrix = JSON.parse(MATRIX || '{}');
-  appendFileSync(process.env.GITHUB_OUTPUT, `digest=${hash(JSON.stringify([workflow, JOB, canonicalize(matrix), PREFIX]))}\n`);
+  appendFileSync(process.env.GITHUB_OUTPUT, `digest=${hash(JSON.stringify([workflow, JOB, canonicalize(matrix), JOB_INDEX, PREFIX]))}\n`);
 } else if (process.argv[2] === 'ts') {
   appendFileSync(process.env.GITHUB_OUTPUT, `hash=${hash(process.env.TS_RANGE)}\n`);
 } else {

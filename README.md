@@ -109,7 +109,7 @@ Inputs are optional:
 
 The Nx cache stores artifacts and database files under `runner.temp/nx`. Some Nx versions, including 22, ignore `NX_DB_NAME` and use a machine ID, so on Linux the action links that name to the portable database. Cross-runner reuse is supported on Linux; on other systems Nx versions that ignore `NX_DB_NAME` start cold. If restored databases map to the same name, the action warns and starts with a cold Nx cache; an unusable machine ID skips the link with a warning.
 
-The Nx key separates workflow files, jobs and matrix legs automatically, and includes the commit and run attempt so each successful job can save its results; the cache is saved only when the job succeeds. Restore keys reuse earlier results from the same workflow, job, matrix and `cache-key-prefix`; change the prefix to start a new cache version. TypeScript versions use an OS and range hash key, with an OS prefix fallback.
+The Nx key separates operating systems, architectures, workflow files, jobs and matrix legs automatically, and includes the commit and run attempt so each successful job can save its results; the cache is saved only when the job succeeds. Restore keys reuse earlier results from the same workflow, job, matrix and `cache-key-prefix`; change the prefix to start a new cache version. TypeScript versions use an OS, architecture and range hash key, with an OS and architecture prefix fallback.
 
 ## Development
 

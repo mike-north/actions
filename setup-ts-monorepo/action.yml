@@ -38,11 +38,17 @@ runs:
       run: bash "$GITHUB_ACTION_PATH/select-node.sh"
     - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      id: setup-node
       with:
         node-version: ${{ steps.node.outputs.version }}
         node-version-file: ${{ steps.node.outputs.file }}
         cache: pnpm
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
+    - name: Verify Node.js setup
+      shell: bash
+      env:
+        RESOLVED_NODE_VERSION: ${{ steps.setup-node.outputs.node-version }}
+      run: bash "$GITHUB_ACTION_PATH/verify-node.sh"
     - name: Configure Nx cache
       shell: bash
       env:
@@ -56,6 +62,7 @@ runs:
         WORKFLOW_REF: ${{ github.workflow_ref }}
         JOB: ${{ github.job }}
         MATRIX: ${{ toJSON(matrix || fromJSON('{}')) }}
+        JOB_INDEX: ${{ strategy.job-index || 0 }}
         PREFIX: ${{ inputs.cache-key-prefix }}
       run: node "$GITHUB_ACTION_PATH/cache-key.cjs" nx
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -65,9 +72,9 @@ runs:
           ${{ runner.temp }}/nx/workspace-data/*.db
           ${{ runner.temp }}/nx/workspace-data/*.db-wal
           ${{ runner.temp }}/nx/workspace-data/*.db-shm
-        key: nx-${{ runner.os }}-${{ steps.nx-key.outputs.digest }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        key: nx-${{ runner.os }}-${{ runner.arch }}-${{ steps.nx-key.outputs.digest }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: |
-          nx-${{ runner.os }}-${{ steps.nx-key.outputs.digest }}-
+          nx-${{ runner.os }}-${{ runner.arch }}-${{ steps.nx-key.outputs.digest }}-
     - name: Prepare Nx database
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/prepare-nx-db.sh"
@@ -82,9 +89,9 @@ runs:
       if: inputs.ts-versions-path != ''
       with:
         path: ${{ inputs.ts-versions-path }}
-        key: ts-versions-${{ runner.os }}-${{ steps.ts-range.outputs.hash }}
+        key: ts-versions-${{ runner.os }}-${{ runner.arch }}-${{ steps.ts-range.outputs.hash }}
         restore-keys: |
-          ts-versions-${{ runner.os }}-
+          ts-versions-${{ runner.os }}-${{ runner.arch }}-
     - name: Install dependencies
       if: inputs.install == 'true'
       shell: bash
