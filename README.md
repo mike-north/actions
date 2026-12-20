@@ -111,6 +111,28 @@ The Nx cache stores artifacts and database files under `runner.temp/nx`. Some Nx
 
 The Nx key separates operating systems, architectures, workflow files, jobs and matrix legs automatically, and includes the commit and run attempt so each successful job can save its results; the cache is saved only when the job succeeds. Restore keys reuse earlier results from the same workflow, job, matrix and `cache-key-prefix`; change the prefix to start a new cache version. TypeScript versions use an OS, architecture and range hash key, with an OS and architecture prefix fallback.
 
+## skill-secrets-audit
+
+Scans `.claude/skills` for secrets and fails the job if it finds any. It is a thin wrapper: the work is done by `mike-north-tools skill-audit` from [mike-north/tools](https://github.com/mike-north/tools), run through `npx` at the exact version pinned in `action.yml`, so the same check runs locally (`npx mike-north-tools skill-audit`), in a pre-commit hook, and here. The runner needs Node 22.18 or later on `PATH`. The patterns come from [mazen160/secrets-patterns-db](https://github.com/mazen160/secrets-patterns-db) (`db/rules-stable.yml`). They are fetched at run time from a pinned commit and are never copied into this repo, because the database's license is unclear (CC BY / CC BY-SA, with AGPL-derived parts). The CLI caches them in the runner's user cache directory. Findings show the file, line and rule name, never the matched text. The step exits 1 when it finds a possible secret and 2 when it cannot run (bad input, or the patterns cannot be fetched); both fail the job.
+
+```yaml
+on:
+  pull_request:
+    paths: ['.claude/skills/**']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<sha>
+      - uses: mike-north/actions/skill-secrets-audit@<40-char sha> # vX.Y.Z
+```
+
+Inputs: `path` (`.claude/skills`), `patterns-ref` (full commit SHA of the pattern database; empty by default, which uses the commit pinned in the CLI release, so bump the pin by bumping the CLI version in `action.yml`), `min-confidence` (`high`; `medium` and `low` add noisier patterns).
+
+Optional and off by default: set `transient-check: 'true'` and pass `anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}` to have a small model (`transient-model`, default `claude-haiku-5-5`) warn about task lists, dated status and "this week" wording in `.md` files. It only warns and never fails the job. Files with a possible secret are not sent. It sends the other skill Markdown to the Anthropic API, so do not enable it where that is not acceptable. Do not pass the key to workflows triggered by fork PRs.
+
 ## Development
 
 ```sh
