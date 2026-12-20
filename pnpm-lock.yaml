@@ -14,6 +14,9 @@ importers:
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
+      prettier:
+        specifier: ^3.10.3
+        version: 3.10.3
       typescript:
         specifier: ^5.7.0
         version: 5.9.3
@@ -192,6 +195,11 @@ packages:
     engines: {node: '>=18'}
     hasBin: true
 
+  prettier@3.10.3:
+    resolution: {integrity: sha512-BTnIlluKDaNehpeqxmLdnGWzqQymkp9A7bk0oPcKBeXaTGreVa0Kc/Wmu/T1baKNCbxvDPBVCaRP4ZGCfL16QA==}
+    engines: {node: '>=14'}
+    hasBin: true
+
   typescript@5.9.3:
     resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
     engines: {node: '>=14.17'}
@@ -317,6 +325,8 @@ snapshots:
       '@esbuild/win32-arm64': 0.28.2
       '@esbuild/win32-ia32': 0.28.2
       '@esbuild/win32-x64': 0.28.2
+
+  prettier@3.10.3: {}
 
   typescript@5.9.3: {}
 

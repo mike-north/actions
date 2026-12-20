@@ -11,7 +11,10 @@ export interface ChooseInputs {
 
 export interface ChosenRunners {
   /** Why these runners were chosen, for the job summary. */
-  source: Record<'light' | 'heavy', 'override' | 'overflow' | 'hosted' | 'fallback'>;
+  source: Record<
+    'light' | 'heavy',
+    'override' | 'overflow' | 'hosted' | 'fallback'
+  >;
   light: string;
   heavy: string;
 }
@@ -28,11 +31,23 @@ export function normalizeRunner(name: string, raw: string): string {
   const text = raw.trim();
   let value: unknown = text;
   if (text.startsWith('[') || text.startsWith('"')) {
-    try { value = JSON.parse(text); } catch { throw new Error(`Input ${name} is not valid JSON: ${text}`); }
+    try {
+      value = JSON.parse(text);
+    } catch {
+      throw new Error(`Input ${name} is not valid JSON: ${text}`);
+    }
   }
   const labels = Array.isArray(value) ? value : [value];
-  if (labels.length === 0 || !labels.every(label => typeof label === 'string' && label.trim() && !/[\r\n]/.test(label))) {
-    throw new Error(`Input ${name} must be a label or a nonempty array of labels`);
+  if (
+    labels.length === 0 ||
+    !labels.every(
+      (label) =>
+        typeof label === 'string' && label.trim() && !/[\r\n]/.test(label),
+    )
+  ) {
+    throw new Error(
+      `Input ${name} must be a label or a nonempty array of labels`,
+    );
   }
   return JSON.stringify(value);
 }
@@ -42,17 +57,37 @@ const blank = (value: string | undefined) => !value || !value.trim();
 export function chooseRunners(input: ChooseInputs): ChosenRunners {
   const flag = (input.overflowActive ?? '').trim().toLowerCase();
   if (flag !== '' && flag !== 'true' && flag !== 'false') {
-    throw new Error(`Input overflow-active must be true, false, or empty: ${input.overflowActive}`);
+    throw new Error(
+      `Input overflow-active must be true, false, or empty: ${input.overflowActive}`,
+    );
   }
-  const pick = (size: 'light' | 'heavy'): [string, ChosenRunners['source']['light']] => {
+  const pick = (
+    size: 'light' | 'heavy',
+  ): [string, ChosenRunners['source']['light']] => {
     const cap = size === 'light' ? 'Light' : 'Heavy';
-    const override = input[`${size}Override` as 'lightOverride' | 'heavyOverride'];
-    if (!blank(override)) return [normalizeRunner(`${size}-override`, override!), 'override'];
+    const override =
+      input[`${size}Override` as 'lightOverride' | 'heavyOverride'];
+    if (!blank(override))
+      return [normalizeRunner(`${size}-override`, override!), 'override'];
     if (flag === 'true') {
-      return [normalizeRunner(`overflow-${size}`, input[`overflow${cap}` as 'overflowLight' | 'overflowHeavy'] || defaults[`overflow${cap}` as 'overflowLight' | 'overflowHeavy']), 'overflow'];
+      return [
+        normalizeRunner(
+          `overflow-${size}`,
+          input[`overflow${cap}` as 'overflowLight' | 'overflowHeavy'] ||
+            defaults[`overflow${cap}` as 'overflowLight' | 'overflowHeavy'],
+        ),
+        'overflow',
+      ];
     }
     if (flag === 'false' || blank(input.fallback)) {
-      return [normalizeRunner(`hosted-${size}`, input[`hosted${cap}` as 'hostedLight' | 'hostedHeavy'] || defaults[`hosted${cap}` as 'hostedLight' | 'hostedHeavy']), 'hosted'];
+      return [
+        normalizeRunner(
+          `hosted-${size}`,
+          input[`hosted${cap}` as 'hostedLight' | 'hostedHeavy'] ||
+            defaults[`hosted${cap}` as 'hostedLight' | 'hostedHeavy'],
+        ),
+        'hosted',
+      ];
     }
     return [normalizeRunner('fallback', input.fallback!), 'fallback'];
   };

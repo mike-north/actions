@@ -8,7 +8,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-const bundle = fileURLToPath(new URL('../../../../runner-policy/dist/index.js', import.meta.url));
+const bundle = fileURLToPath(
+  new URL('../../../../runner-policy/dist/index.js', import.meta.url),
+);
 const sha = 'a'.repeat(40);
 const base = 'b'.repeat(40);
 const token = 'bundle-smoke-secret';
@@ -27,7 +29,11 @@ function readOutputs(text: string) {
     consumed += block;
   }
   assert.equal(consumed, text);
-  assert.deepEqual(Object.keys(outputs).sort(), ['report', 'violations', 'visibility']);
+  assert.deepEqual(Object.keys(outputs).sort(), [
+    'report',
+    'violations',
+    'visibility',
+  ]);
   return outputs;
 }
 
@@ -41,25 +47,40 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
     const [, , , repo] = path.split('/');
     requests.push({ path, ref, auth: request.headers.authorization });
 
-    if (!['passing', 'failing'].includes(repo ?? '') || request.headers.authorization !== `Bearer ${token}`) {
+    if (
+      !['passing', 'failing'].includes(repo ?? '') ||
+      request.headers.authorization !== `Bearer ${token}`
+    ) {
       response.writeHead(403).end();
     } else if (path.endsWith('/owner/' + repo)) {
       response.end(JSON.stringify({ default_branch: 'main' }));
     } else if (path.endsWith('/commits/heads/main')) {
-      response.end(request.headers.accept === 'application/vnd.github.sha' ? base : '{}');
+      response.end(
+        request.headers.accept === 'application/vnd.github.sha' ? base : '{}',
+      );
     } else if (path.endsWith('/runner-policy.yml') && ref === base) {
-      const config = Buffer.from('hosted-labels: [custom-hosted]').toString('base64');
+      const config = Buffer.from('hosted-labels: [custom-hosted]').toString(
+        'base64',
+      );
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify({ encoding: 'base64', content: config }));
     } else if (path.endsWith('/runner-policy.yml') && ref === 'main') {
       // This is a same-named tag. Selecting it would allow the failing repo.
-      const config = Buffer.from('hosted-labels: ["@user #42 *runner*"]').toString('base64');
+      const config = Buffer.from(
+        'hosted-labels: ["@user #42 *runner*"]',
+      ).toString('base64');
       response.end(JSON.stringify({ encoding: 'base64', content: config }));
     } else if (path.endsWith('/workflows') && ref === sha) {
-      response.end(JSON.stringify([{ name: '[job]@user#42.yml', type: 'symlink' }]));
-    } else if (path.endsWith('/workflows/[job]@user#42.yml') && ref === sha &&
-      request.headers.accept === 'application/vnd.github.raw+json') {
-      const runner = repo === 'passing' ? 'custom-hosted' : '@user #42 *runner*';
+      response.end(
+        JSON.stringify([{ name: '[job]@user#42.yml', type: 'symlink' }]),
+      );
+    } else if (
+      path.endsWith('/workflows/[job]@user#42.yml') &&
+      ref === sha &&
+      request.headers.accept === 'application/vnd.github.raw+json'
+    ) {
+      const runner =
+        repo === 'passing' ? 'custom-hosted' : '@user #42 *runner*';
       response.end(`on: push\njobs:\n  build:\n    runs-on: "${runner}"\n`);
     } else {
       response.writeHead(404).end();
@@ -75,24 +96,42 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
       const eventPath = join(directory, `${repo}-event.json`);
       const outputPath = join(directory, `${repo}-output`);
       const summaryPath = join(directory, `${repo}-summary`);
-      await writeFile(eventPath, JSON.stringify({ repository: { visibility: 'public', default_branch: 'main' }, commits: Array.from({ length: 1800 }, () => ({ message: 'x'.repeat(1900) })) }));
-      const child = await new Promise<{ code: unknown; stdout: string; stderr: string }>(resolve => {
-        execFile('node', [bundle], {
-          cwd: directory,
-          timeout: 10_000,
-          env: {
-            PATH: process.env.PATH,
-            GITHUB_API_URL: `http://127.0.0.1:${address.port}`,
-            GITHUB_EVENT_NAME: 'push',
-            GITHUB_EVENT_PATH: eventPath,
-            GITHUB_OUTPUT: outputPath,
-            GITHUB_STEP_SUMMARY: summaryPath,
-            GITHUB_REPOSITORY: `owner/${repo}`,
-            GITHUB_SHA: sha,
-            RUNNER_ENVIRONMENT: 'github-hosted',
-            INPUT_TOKEN: token,
+      await writeFile(
+        eventPath,
+        JSON.stringify({
+          repository: { visibility: 'public', default_branch: 'main' },
+          commits: Array.from({ length: 1800 }, () => ({
+            message: 'x'.repeat(1900),
+          })),
+        }),
+      );
+      const child = await new Promise<{
+        code: unknown;
+        stdout: string;
+        stderr: string;
+      }>((resolve) => {
+        execFile(
+          'node',
+          [bundle],
+          {
+            cwd: directory,
+            timeout: 10_000,
+            env: {
+              PATH: process.env.PATH,
+              GITHUB_API_URL: `http://127.0.0.1:${address.port}`,
+              GITHUB_EVENT_NAME: 'push',
+              GITHUB_EVENT_PATH: eventPath,
+              GITHUB_OUTPUT: outputPath,
+              GITHUB_STEP_SUMMARY: summaryPath,
+              GITHUB_REPOSITORY: `owner/${repo}`,
+              GITHUB_SHA: sha,
+              RUNNER_ENVIRONMENT: 'github-hosted',
+              INPUT_TOKEN: token,
+            },
           },
-        }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, stdout, stderr }));
+          (error, stdout, stderr) =>
+            resolve({ code: error ? error.code : 0, stdout, stderr }),
+        );
       });
 
       const failure = repo === 'failing';
@@ -101,7 +140,10 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
       const rawOutput = await readFile(outputPath, 'utf8');
       const summary = await readFile(summaryPath, 'utf8');
       for (const value of [child.stdout, child.stderr, rawOutput, summary]) {
-        assert.ok(!value.includes(token), 'credential appeared in action output');
+        assert.ok(
+          !value.includes(token),
+          'credential appeared in action output',
+        );
       }
       const output = readOutputs(rawOutput);
       assert.equal(output.visibility, 'public');
@@ -124,12 +166,20 @@ test('checked-in action bundle runs standalone against a local GitHub API', asyn
         assert.match(summary, /0 violations omitted/);
       }
       const repoRequests = requests.slice(firstRequest);
-      assert.deepEqual(repoRequests.map(request => request.ref), [null, null, base, sha, sha, sha]);
-      assert.ok(repoRequests.every(request => request.auth === `Bearer ${token}`));
+      assert.deepEqual(
+        repoRequests.map((request) => request.ref),
+        [null, null, base, sha, sha, sha],
+      );
+      assert.ok(
+        repoRequests.every((request) => request.auth === `Bearer ${token}`),
+      );
     }
   } finally {
     try {
-      if (server.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      if (server.listening)
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => (error ? reject(error) : resolve())),
+        );
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
