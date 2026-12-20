@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: ./setup-ts-monorepo
+      - uses: ./ci-setup-ts-monorepo
       - name: Verify setup
         shell: bash
         env:
@@ -59,11 +59,11 @@ jobs:
       NX_VERSION: ${{ matrix.nx }}
     steps:
       - uses: actions/checkout@v4
-      - uses: ./setup-ts-monorepo
+      - uses: ./ci-setup-ts-monorepo
       - name: Exercise cache on a different machine ID
         shell: bash
         env:
-          ACTION_DIR: ${{ github.workspace }}/setup-ts-monorepo
+          ACTION_DIR: ${{ github.workspace }}/ci-setup-ts-monorepo
           TEST_ROOT: ${{ runner.temp }}/nx-portability
           NX_ROOT: ${{ runner.temp }}/nx
         run: |
