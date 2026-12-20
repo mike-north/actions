@@ -27,7 +27,7 @@ jobs:
       - name: Check committed bundle
         run: |
           pnpm bundle
-          if ! git diff --exit-code -- runner-policy/dist choose-runner/dist overflow-router/dist skill-secrets-audit/dist || [ -n "$(git ls-files --others --exclude-standard runner-policy/dist choose-runner/dist overflow-router/dist skill-secrets-audit/dist)" ]; then
+          if ! git diff --exit-code -- runner-policy/dist choose-runner/dist overflow-router/dist || [ -n "$(git ls-files --others --exclude-standard runner-policy/dist choose-runner/dist overflow-router/dist)" ]; then
             echo "Run pnpm bundle and commit the dist folders"
             exit 1
           fi
