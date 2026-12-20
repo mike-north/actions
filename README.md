@@ -103,7 +103,7 @@ jobs:
       - uses: mike-north/actions/skill-secrets-audit@<40-char sha> # vX.Y.Z
 ```
 
-Inputs: `path` (`.claude/skills`), `patterns-ref` (full commit SHA of the pattern database, pinned by default; bump it deliberately), `min-confidence` (`high`; `medium` and `low` add noisier patterns).
+Inputs: `path` (`.claude/skills`), `patterns-ref` (full commit SHA of the pattern database; empty by default, which uses the commit pinned in the CLI release, so bump the pin by bumping the CLI version in `action.yml`), `min-confidence` (`high`; `medium` and `low` add noisier patterns).
 
 Optional and off by default: set `transient-check: 'true'` and pass `anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}` to have a small model (`transient-model`, default `claude-haiku-5-5`) warn about task lists, dated status and "this week" wording in `.md` files. It only warns and never fails the job. Files with a possible secret are not sent. It sends the other skill Markdown to the Anthropic API, so do not enable it where that is not acceptable. Do not pass the key to workflows triggered by fork PRs.
 
