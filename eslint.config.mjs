@@ -7,7 +7,10 @@ export default tseslint.config(
   tseslint.configs.recommended,
   {
     files: ['**/*.cjs'],
-    languageOptions: { globals: { module: 'readonly' } },
+    languageOptions: {
+      globals: { module: 'readonly', require: 'readonly', process: 'readonly' },
+    },
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
   },
   {
     // Expression and reference parsing deliberately matches control characters.
