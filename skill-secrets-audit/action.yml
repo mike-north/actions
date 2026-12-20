@@ -1,12 +1,12 @@
 name: Skill secrets audit
-description: Scan .claude/skills for secrets using patterns fetched at run time from secrets-patterns-db
+description: Scan .claude/skills for secrets by running mike-north-tools skill-audit at a pinned version
 inputs:
   path:
     description: Folder to scan
     default: .claude/skills
   patterns-ref:
-    description: Full commit SHA of mazen160/secrets-patterns-db to fetch rules-stable.yml from
-    default: 24984df1a3f78475132ed183cebce4452b601161
+    description: Full commit SHA of mazen160/secrets-patterns-db to fetch rules-stable.yml from. Empty uses the commit pinned in the CLI release
+    default: ''
   min-confidence:
     description: Lowest pattern confidence to use (low, medium, or high)
     default: high
@@ -20,5 +20,27 @@ inputs:
     description: Model for the transient check
     default: claude-haiku-5-5
 runs:
-  using: node24
-  main: dist/index.js
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - name: Run mike-north-tools skill-audit
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_PATTERNS_REF: ${{ inputs.patterns-ref }}
+        INPUT_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
+        INPUT_TRANSIENT: ${{ inputs.transient-check }}
+        INPUT_MODEL: ${{ inputs.transient-model }}
+        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+      run: |
+        args=(skill-audit "$INPUT_PATH" --min-confidence "$INPUT_MIN_CONFIDENCE" --format github)
+        if [ -n "$INPUT_PATTERNS_REF" ]; then
+          args+=(--patterns-ref "$INPUT_PATTERNS_REF")
+        fi
+        if [ "$INPUT_TRANSIENT" = "true" ]; then
+          args+=(--transient --transient-model "$INPUT_MODEL")
+        fi
+        # Exact version: bump it deliberately. Consumers pin this action by SHA.
+        npx --yes mike-north-tools@0.1.0 "${args[@]}"
