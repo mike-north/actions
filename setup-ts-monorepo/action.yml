@@ -1,0 +1,100 @@
+name: Setup TypeScript monorepo
+description: Set up pnpm, Node.js, and caches for a TypeScript monorepo
+inputs:
+  node-version:
+    description: Node.js version (defaults to .node-version or .nvmrc)
+    default: ''
+  cache-dependency-path:
+    description: Dependency file path passed to setup-node
+    default: ''
+  install:
+    description: Install dependencies
+    default: 'true'
+  install-args:
+    description: Extra whitespace-separated pnpm install arguments
+    default: ''
+  nx-db-name:
+    description: Nx database name
+    default: ci
+  cache-key-prefix:
+    description: Manual Nx cache version
+    default: ''
+  ts-versions-path:
+    description: TypeScript versions cache path (empty disables caching)
+    default: ''
+  ts-versions-range:
+    description: TypeScript versions range used in the cache key
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Select Node.js version
+      id: node
+      shell: bash
+      env:
+        NODE_VERSION: ${{ inputs.node-version }}
+        INSTALL: ${{ inputs.install }}
+        NX_DATABASE: ${{ inputs.nx-db-name }}
+      run: bash "$GITHUB_ACTION_PATH/select-node.sh"
+    - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      id: setup-node
+      with:
+        node-version: ${{ steps.node.outputs.version }}
+        node-version-file: ${{ steps.node.outputs.file }}
+        cache: pnpm
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+    - name: Verify Node.js setup
+      shell: bash
+      env:
+        RESOLVED_NODE_VERSION: ${{ steps.setup-node.outputs.node-version }}
+      run: bash "$GITHUB_ACTION_PATH/verify-node.sh"
+    - name: Configure Nx cache
+      shell: bash
+      env:
+        NX_TEMP_ROOT: ${{ runner.temp }}/nx
+        NX_DATABASE: ${{ inputs.nx-db-name }}
+      run: bash "$GITHUB_ACTION_PATH/configure-nx.sh"
+    - name: Compute Nx cache key
+      id: nx-key
+      shell: bash
+      env:
+        WORKFLOW_REF: ${{ github.workflow_ref }}
+        JOB: ${{ github.job }}
+        MATRIX: ${{ toJSON(matrix || fromJSON('{}')) }}
+        JOB_INDEX: ${{ strategy.job-index || 0 }}
+        PREFIX: ${{ inputs.cache-key-prefix }}
+      run: node "$GITHUB_ACTION_PATH/cache-key.cjs" nx
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ runner.temp }}/nx/cache
+          ${{ runner.temp }}/nx/workspace-data/*.db
+          ${{ runner.temp }}/nx/workspace-data/*.db-wal
+          ${{ runner.temp }}/nx/workspace-data/*.db-shm
+        key: nx-${{ runner.os }}-${{ runner.arch }}-${{ steps.nx-key.outputs.digest }}-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          nx-${{ runner.os }}-${{ runner.arch }}-${{ steps.nx-key.outputs.digest }}-
+    - name: Prepare Nx database
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/prepare-nx-db.sh"
+    - name: Hash TypeScript versions range
+      if: inputs.ts-versions-path != ''
+      id: ts-range
+      shell: bash
+      env:
+        TS_RANGE: ${{ inputs.ts-versions-range }}
+      run: node "$GITHUB_ACTION_PATH/cache-key.cjs" ts
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: inputs.ts-versions-path != ''
+      with:
+        path: ${{ inputs.ts-versions-path }}
+        key: ts-versions-${{ runner.os }}-${{ runner.arch }}-${{ steps.ts-range.outputs.hash }}
+        restore-keys: |
+          ts-versions-${{ runner.os }}-${{ runner.arch }}-
+    - name: Install dependencies
+      if: inputs.install == 'true'
+      shell: bash
+      env:
+        INSTALL_ARGS: ${{ inputs.install-args }}
+      run: bash "$GITHUB_ACTION_PATH/install.sh"
