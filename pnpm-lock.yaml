@@ -26,6 +26,12 @@ importers:
 
   packages/runner-routing: {}
 
+  packages/skill-secrets-audit:
+    dependencies:
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
+
 packages:
 
   '@esbuild/aix-ppc64@0.28.2':

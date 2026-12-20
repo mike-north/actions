@@ -1,0 +1,24 @@
+name: Skill secrets audit
+description: Scan .claude/skills for secrets using patterns fetched at run time from secrets-patterns-db
+inputs:
+  path:
+    description: Folder to scan
+    default: .claude/skills
+  patterns-ref:
+    description: Full commit SHA of mazen160/secrets-patterns-db to fetch rules-stable.yml from
+    default: 24984df1a3f78475132ed183cebce4452b601161
+  min-confidence:
+    description: Lowest pattern confidence to use (low, medium, or high)
+    default: high
+  transient-check:
+    description: "Set to true to also warn about transient content (task lists, dated status) using a model. Sends skill Markdown to the Anthropic API. Off by default"
+    default: 'false'
+  anthropic-api-key:
+    description: API key for the transient check. Pass it from a secret. Unused unless transient-check is true
+    default: ''
+  transient-model:
+    description: Model for the transient check
+    default: claude-haiku-5-5
+runs:
+  using: node24
+  main: dist/index.js
