@@ -241,7 +241,7 @@ export function expression(source: string, scope: Scope, charge: (amount: number
 function evaluateExpression(source: string, scope: Scope, charge: (amount: number) => void): unknown {
   if (source.length > maxStringLength) return unresolved;
   const whitespace = /[\p{Z}\x09-\x0d\x85]*/uy;
-  const lexer = /'(?:''|[^'])*'|[a-zA-Z_][\w-]*|==|!=|<=|>=|[!<>]|\|\||&&|[().,\[\]*]/y;
+  const lexer = /'(?:''|[^'])*'|[a-zA-Z_][\w-]*|==|!=|<=|>=|[!<>]|\|\||&&|[().,[\]*]/y;
   const numberToken = /[^\p{Z}\x09-\x0d\x85()[\],!<>=&|]+/uy;
   const parts: string[] = [];
   let cursor = 0;
