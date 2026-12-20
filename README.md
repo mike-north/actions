@@ -85,6 +85,28 @@ Sets the organization variable `CI_OVERFLOW_ACTIVE` to `true` once this month's 
 
 Not yet verified against a real billing account: the enterprise-level endpoint (`/enterprises/{ent}/settings/billing/usage`) is not used, only the organization one; whether `grossQuantity` already includes runner-size multipliers; and whether included minutes appear as discount lines. Run the workflow with `dry-run` and read the log before relying on it.
 
+## skill-secrets-audit
+
+Scans `.claude/skills` for secrets and fails the job if it finds any. A thin wrapper: it runs `npx mike-north-tools@0.1.0 skill-audit` from [mike-north/tools](https://github.com/mike-north/tools), which does the work (needs Node 22.18 or later; the action sets up Node 24). The patterns come from [mazen160/secrets-patterns-db](https://github.com/mazen160/secrets-patterns-db) (`db/rules-stable.yml`). They are fetched at run time from a pinned commit and are never copied into this repo, because the database's license is unclear (CC BY / CC BY-SA, with AGPL-derived parts). Findings show the file, line and rule name, never the matched text.
+
+```yaml
+on:
+  pull_request:
+    paths: ['.claude/skills/**']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@<sha>
+      - uses: mike-north/actions/skill-secrets-audit@<40-char sha> # vX.Y.Z
+```
+
+Inputs: `path` (`.claude/skills`), `patterns-ref` (full commit SHA of the pattern database; empty by default, which uses the commit pinned in the CLI release, so bump the pin by bumping the CLI version in `action.yml`), `min-confidence` (`high`; `medium` and `low` add noisier patterns).
+
+Optional and off by default: set `transient-check: 'true'` and pass `anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}` to have a small model (`transient-model`, default `claude-haiku-5-5`) warn about task lists, dated status and "this week" wording in `.md` files. It only warns and never fails the job. It sends the skill Markdown to the Anthropic API, so do not enable it where that is not acceptable. Do not pass the key to workflows triggered by fork PRs.
+
 ## Development
 
 ```sh
