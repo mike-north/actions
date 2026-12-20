@@ -1,0 +1,39 @@
+name: Check first stable
+description: Fail when a change would take a package from 0.x to 1.0 by accident, by running mike-north-tools release check-first-stable at a pinned version
+inputs:
+  allow:
+    description: Packages that may go stable in this change, one per line. Empty allows none
+    default: ''
+  base:
+    description: Git ref or commit to compare against. Empty uses the pull request base, then the commit before the push, then the repository's default branch
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Check first stable
+      shell: bash
+      # Inputs and event data reach the script only through env, never interpolated into it.
+      env:
+        INPUT_ALLOW: ${{ inputs.allow }}
+        INPUT_BASE: ${{ inputs.base }}
+        EVENT_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        EVENT_BEFORE: ${{ github.event.before }}
+        # Run the version pinned here, not a copy the checked repo installs.
+        MIKE_NORTH_TOOLS_NO_LOCAL: '1'
+      run: |
+        base="$INPUT_BASE"
+        [ -n "$base" ] || base="$EVENT_PR_BASE_SHA"
+        # A push to a new branch has an all-zero "before"; fall back to the default branch.
+        if [ -z "$base" ] && [ -n "$EVENT_BEFORE" ] && [ "${EVENT_BEFORE//0/}" != "" ]; then
+          base="$EVENT_BEFORE"
+        fi
+        args=(release check-first-stable --format github)
+        if [ -n "$base" ]; then
+          args+=(--base "$base")
+        fi
+        while IFS= read -r package; do
+          if [ -n "$package" ]; then
+            args+=(--allow "$package")
+          fi
+        done <<< "$INPUT_ALLOW"
+        npx --yes mike-north-tools@0.2.0 "${args[@]}"
