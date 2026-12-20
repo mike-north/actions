@@ -107,7 +107,7 @@ test('matrix include and exclude follow original combinations', () => {
     { fruit: 'banana' }, { fruit: 'banana', color: 'yellow' },
   ]);
   assert.deepEqual(matrices({ include: [{ a: 1 }, { a: 2 }] }, {}), [{ a: 1 }, { a: 2 }]);
-  assert.deepEqual(matrices({ x: '\${{ vars.x }}' }, {}), [{ x: unresolved }]);
+  assert.deepEqual(matrices({ x: '${{ vars.x }}' }, {}), [{ x: unresolved }]);
 });
 
 test('the first matrix include can select a forbidden runner', async () => {
@@ -234,7 +234,7 @@ test('known missing and scalar properties permit fallback while unresolved prope
 });
 
 test('unresolved matrix runner leaves retain self-hosted precedence', async () => {
-  for (const runner of ['{group: "\${{ vars.group }}", labels: [self-hosted]}', '[self-hosted, "\${{ vars.label }}"]']) {
+  for (const runner of ['{group: "${{ vars.group }}", labels: [self-hosted]}', '[self-hosted, "${{ vars.label }}"]']) {
     const workflow = `on: push\njobs:\n  build:\n    strategy:\n      matrix:\n        runner: [${runner}]\n    runs-on: \${{ matrix.runner }}\n`;
     const result = await lint({ visibility: 'private', entryFiles: [main], readFile: async () => workflow });
     assert.equal(result.violations.length, 0);
@@ -262,7 +262,7 @@ jobs:
   invalid:
     uses: ./.github/workflows/invalid.yml
   unresolved:
-    runs-on: "${"\${{ vars.runner }}"}"
+    runs-on: "${"${{ vars.runner }}"}"
 `,
     '.github/workflows/cycle.yml': `on: workflow_call
 jobs:
@@ -617,9 +617,9 @@ test('integer interpolation and round-trip JSON decimals resolve conservatively'
   assert.deepEqual(result.jobs.map(v => v.runsOn), ['ubuntu-22.04', 'ubuntu-24.04']);
   assert.equal(result.violations.length, 0);
   const scope = { inputs: {}, matrix: { version: 22 } };
-  assert.equal(resolve('\${{ matrix.version }}', scope), 22);
-  assert.equal(resolve('v\${{ 0.5 }}', scope), 'v0.5');
-  assert.equal(resolve('v\${{ matrix.version }}', scope), 'v22');
+  assert.equal(resolve('${{ matrix.version }}', scope), 22);
+  assert.equal(resolve('v${{ 0.5 }}', scope), 'v0.5');
+  assert.equal(resolve('v${{ matrix.version }}', scope), 'v22');
   for (const number of ['0.5', '0.1', '5e-1', '1.00']) {
     const json = await lintText(`on: push\njobs:\n  test:\n    runs-on: \${{ fromJSON('{"runner":"ubuntu-latest","timeout":${number}}').runner }}\n`);
     assert.equal(json.violations.length, 0, number);
@@ -630,9 +630,9 @@ test('integer interpolation and round-trip JSON decimals resolve conservatively'
 });
 
 test('delimiter scanning respects quotes and stops on an unfinished expression', async () => {
-  const safe = await lintText("on: push\njobs:\n  test:\n    runs-on: \${{ 'ubuntu-latest' || '}}' }}\n");
+  const safe = await lintText("on: push\njobs:\n  test:\n    runs-on: ${{ 'ubuntu-latest' || '}}' }}\n");
   assert.equal(safe.violations.length, 0);
-  const unfinished = await lintText(`on: push\njobs:\n  test:\n    runs-on: '${'\${{'.repeat(333000)}'\n`);
+  const unfinished = await lintText(`on: push\njobs:\n  test:\n    runs-on: '${'${{'.repeat(333000)}'\n`);
   assert.equal(unfinished.violations[0]?.class, 'unknown');
 });
 
@@ -677,7 +677,7 @@ jobs:
   const callee = '.github/workflows/reuse.yml';
   for (const [withLine, defaultValue, expected, runnerClass] of [
     ['', 'self-hosted', 'self-hosted', 'self-hosted'],
-    ['    with: {runner: "\${{ vars.RUNNER }}"}\n', 'ubuntu-latest', '\${{ inputs.runner }}', 'unknown'],
+    ['    with: {runner: "${{ vars.RUNNER }}"}\n', 'ubuntu-latest', '${{ inputs.runner }}', 'unknown'],
   ]) {
     const files: Record<string, string> = {
       [main]: `on: push\njobs:\n  call:\n    uses: ./.github/workflows/reuse.yml\n${withLine}`,
