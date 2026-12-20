@@ -4,7 +4,13 @@ import { resolveVisibility, VisibilityContradiction } from '../visibility.js';
 import { loadConfig } from './config.js';
 import { createRepositoryAccess } from './github.js';
 import { readInputs, type Env } from './inputs.js';
-import { errorReport, escapeCommand, publish, redactToken, type Sinks } from './reporting.js';
+import {
+  errorReport,
+  escapeCommand,
+  publish,
+  redactToken,
+  type Sinks,
+} from './reporting.js';
 
 export interface Dependencies extends Sinks {
   env: Env;
@@ -20,26 +26,46 @@ export async function run(deps: Dependencies): Promise<number> {
   try {
     const inputs = readInputs(deps.env, deps.event);
     const github = createRepositoryAccess(inputs, token, deps.fetch);
-    visibility = await resolveVisibility(inputs.event, github.getMetadata, { mode: inputs.mode });
+    visibility = await resolveVisibility(inputs.event, github.getMetadata, {
+      mode: inputs.mode,
+    });
     deps.output('visibility', visibility.visibility);
     if (visibility.source === 'mode') {
-      log('::warning::Repository visibility could not be verified; using mode input.');
+      log(
+        '::warning::Repository visibility could not be verified; using mode input.',
+      );
     }
 
     runtime = checkRuntime(inputs.environment, visibility.visibility);
-    if (!runtime.allowed) log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
+    if (!runtime.allowed)
+      log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
 
     const config = await loadConfig(inputs, github, log);
     const entryFiles = await github.listWorkflows();
-    const workflows = new Map(await Promise.all(entryFiles.map(async file =>
-      [file, await github.readWorkflow(file).catch(() => undefined)] as const
-    )));
+    const workflows = new Map(
+      await Promise.all(
+        entryFiles.map(
+          async (file) =>
+            [
+              file,
+              await github.readWorkflow(file).catch(() => undefined),
+            ] as const,
+        ),
+      ),
+    );
     const result = await lint({
       visibility: visibility.visibility,
       entryFiles,
-      readFile: file => workflows.has(file) ? Promise.resolve(workflows.get(file)) : github.readWorkflow(file),
+      readFile: (file) =>
+        workflows.has(file)
+          ? Promise.resolve(workflows.get(file))
+          : github.readWorkflow(file),
       readRemote: github.reader,
-      classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels, overflowLabels: config.overflowLabels },
+      classifyOptions: {
+        hostedLabels: config.hostedLabels,
+        knownLabels: config.knownLabels,
+        overflowLabels: config.overflowLabels,
+      },
       allowUnresolved: config.allowUnresolved,
       requireShaPins: config.pins,
       unavailable: 'error',
@@ -48,7 +74,8 @@ export async function run(deps: Dependencies): Promise<number> {
     publish({ ...deps, log }, visibility, runtime, result, token);
     return runtime.allowed && result.violations.length === 0 ? 0 : 1;
   } catch (error) {
-    if (error instanceof VisibilityContradiction) deps.output('visibility', error.visibility);
+    if (error instanceof VisibilityContradiction)
+      deps.output('visibility', error.visibility);
     const message = error instanceof Error ? error.message : 'Unknown error';
     if (visibility && runtime) {
       deps.output('report', errorReport(visibility, runtime, message, token));

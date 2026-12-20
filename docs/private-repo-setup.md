@@ -197,13 +197,13 @@ there.
 
 ## When the gate fails
 
-| Message | What to do |
-| --- | --- |
-| GitHub-hosted runner in a private repo | Move the job to your own runner, as described [above](#if-the-repo-already-has-ci). Use `[self-hosted, pod-host]` for a Linux job. |
-| runner is unknown | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. If the message shows an expression, treat it like the next row. |
-| runs-on is unresolved | The runner depends on something the check cannot read, such as a repository variable. Write the labels out. If you cannot, see [Exceptions](#exceptions) for what that gives up. |
-| could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, see [below](#workflows-in-another-private-repo). |
-| could not be read (temporarily unavailable) | The read failed for now, for example because of an outage, a rate limit or a timeout. Wait, then run the job again. An exception does not cover this. |
+| Message                                                 | What to do                                                                                                                                                                                  |
+| ------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub-hosted runner in a private repo                  | Move the job to your own runner, as described [above](#if-the-repo-already-has-ci). Use `[self-hosted, pod-host]` for a Linux job.                                                          |
+| runner is unknown                                       | If it is one of your own runners, include the `self-hosted` label. A custom label on its own could be a paid GitHub runner. If the message shows an expression, treat it like the next row. |
+| runs-on is unresolved                                   | The runner depends on something the check cannot read, such as a repository variable. Write the labels out. If you cannot, see [Exceptions](#exceptions) for what that gives up.            |
+| could not be read; a token with contents read is needed | Check the path and the SHA of the reusable workflow first. If it is in another private repo, see [below](#workflows-in-another-private-repo).                                               |
+| could not be read (temporarily unavailable)             | The read failed for now, for example because of an outage, a rate limit or a timeout. Wait, then run the job again. An exception does not cover this.                                       |
 
 Warnings do not fail the check. The most common one is an action that is not pinned to a
 full commit SHA.

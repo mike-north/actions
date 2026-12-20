@@ -9,10 +9,10 @@ env:
 jobs:
   test:
     runs-on: ubuntu-latest
-    env: {Name: yes, name: no}
+    env: { Name: yes, name: no }
     strategy:
       matrix:
         python: [3.9, 3.10, 3.11]
     steps:
       - run: echo '${{ matrix.python }}'
-        env: {Name: yes, name: no}
+        env: { Name: yes, name: no }

@@ -8,7 +8,7 @@ inputs:
     description: JSON label or label array that wins for heavy jobs when non-empty
     default: ''
   overflow-active:
-    description: "true or false, usually vars.CI_OVERFLOW_ACTIVE. Empty means nothing is configured and fallback applies"
+    description: 'true or false, usually vars.CI_OVERFLOW_ACTIVE. Empty means nothing is configured and fallback applies'
     default: ''
   hosted-light:
     default: ubuntu-slim

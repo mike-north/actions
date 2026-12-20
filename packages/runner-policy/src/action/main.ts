@@ -12,11 +12,14 @@ async function readEvent(path: string | undefined): Promise<unknown> {
   let size = 0;
   try {
     for (;;) {
-      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, eventLimit + 1 - size));
+      const chunk = Buffer.allocUnsafe(
+        Math.min(64 * 1024, eventLimit + 1 - size),
+      );
       const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
       if (!bytesRead) break;
       size += bytesRead;
-      if (size > eventLimit) throw new Error('Oversized GITHUB_EVENT_PATH payload');
+      if (size > eventLimit)
+        throw new Error('Oversized GITHUB_EVENT_PATH payload');
       chunks.push(chunk.subarray(0, bytesRead));
     }
   } finally {
@@ -24,7 +27,11 @@ async function readEvent(path: string | undefined): Promise<unknown> {
   }
   const buffer = Buffer.concat(chunks, size);
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size)));
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true }).decode(
+        buffer.subarray(0, size),
+      ),
+    );
   } catch {
     throw new Error('Malformed JSON in GITHUB_EVENT_PATH');
   }

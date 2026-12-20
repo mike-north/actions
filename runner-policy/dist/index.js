@@ -7368,7 +7368,14 @@ var import_node_crypto = require("node:crypto");
 var data = (value) => value.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 var property = (value) => data(value).replace(/:/g, "%3A").replace(/,/g, "%2C");
 function formatAnnotations(result) {
-  return [["error", result.violations], ["warning", result.warnings]].flatMap(([level, findings]) => findings.map((finding) => `::${level} file=${property(finding.source.file)},line=${finding.source.line},title=${property("Runner policy")}::${data(finding.message)}`));
+  return [
+    ["error", result.violations],
+    ["warning", result.warnings]
+  ].flatMap(
+    ([level, findings]) => findings.map(
+      (finding) => `::${level} file=${property(finding.source.file)},line=${finding.source.line},title=${property("Runner policy")}::${data(finding.message)}`
+    )
+  );
 }
 
 // packages/runner-policy/src/action/reporting.ts
@@ -7384,16 +7391,25 @@ function redactToken(value, token) {
   return token ? value.replaceAll(token, "[redacted]") : value;
 }
 function escapeTable(value) {
-  return value.replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, (char) => `&#${char.charCodeAt(0)};`).replace(/[\r\n]/g, " ");
+  return value.replace(
+    /[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g,
+    (char) => `&#${char.charCodeAt(0)};`
+  ).replace(/[\r\n]/g, " ");
 }
 function reportJson(visibility, runtime, result, token) {
-  const header = JSON.stringify({ ...visibility, runtime }, (_, value) => typeof value === "string" ? redactToken(value, token) : value).slice(0, -1);
+  const header = JSON.stringify(
+    { ...visibility, runtime },
+    (_, value) => typeof value === "string" ? redactToken(value, token) : value
+  ).slice(0, -1);
   const envelope = (violations2, warnings2, truncated2) => `${header},"violations":[${violations2}],"warnings":[${warnings2}],"truncated":${truncated2}}`;
   let remaining = reportLimit - Buffer.byteLength(envelope("", "", false));
   function collect(findings) {
     const entries = [];
     for (const { source, reason, message } of findings) {
-      const entry = JSON.stringify({ source, reason, message }, (_, value) => typeof value === "string" ? redactToken(value, token) : value);
+      const entry = JSON.stringify(
+        { source, reason, message },
+        (_, value) => typeof value === "string" ? redactToken(value, token) : value
+      );
       const size = Buffer.byteLength(entry) + (entries.length ? 1 : 0);
       if (size > remaining) break;
       entries.push(entry);
@@ -7409,14 +7425,17 @@ function reportJson(visibility, runtime, result, token) {
 function errorReport(visibility, runtime, message, token) {
   const redacted = redactToken(message, token);
   const error = redacted.slice(0, errorLimit);
-  return JSON.stringify({
-    ...visibility,
-    runtime,
-    violations: [],
-    warnings: [],
-    truncated: error.length < redacted.length,
-    error
-  }, (_, value) => typeof value === "string" ? redactToken(value, token) : value);
+  return JSON.stringify(
+    {
+      ...visibility,
+      runtime,
+      violations: [],
+      warnings: [],
+      truncated: error.length < redacted.length,
+      error
+    },
+    (_, value) => typeof value === "string" ? redactToken(value, token) : value
+  );
 }
 function makeSummary(runtime, violations, omitted, token) {
   const cell = (value) => escapeTable(redactToken(value, token));
@@ -7437,7 +7456,8 @@ ${violations.length - included2} violations omitted. ${omitted} annotations omit
     const runner = cell(JSON.stringify(finding.runsOn) ?? "");
     const row = `| ${location} | ${chain} | ${runner} |
 `;
-    if (Buffer.byteLength(summary) + Buffer.byteLength(row) + Buffer.byteLength(footer(included)) > summaryLimit) break;
+    if (Buffer.byteLength(summary) + Buffer.byteLength(row) + Buffer.byteLength(footer(included)) > summaryLimit)
+      break;
     summary += row;
     included++;
   }
@@ -7447,10 +7467,16 @@ function publish(sinks, visibility, runtime, result, token) {
   sinks.output("violations", String(result.violations.length));
   sinks.output("report", reportJson(visibility, runtime, result, token));
   const violations = result.violations.slice(0, annotationLimit);
-  const warnings = result.warnings.slice(0, annotationLimit - violations.length);
+  const warnings = result.warnings.slice(
+    0,
+    annotationLimit - violations.length
+  );
   const redactFinding = (finding) => ({
     ...finding,
-    source: { ...finding.source, file: redactToken(finding.source.file, token) },
+    source: {
+      ...finding.source,
+      file: redactToken(finding.source.file, token)
+    },
     message: redactToken(finding.message, token)
   });
   const annotations = formatAnnotations({
@@ -7481,9 +7507,11 @@ function classify(runsOn, options = {}) {
   let group;
   if (runsOn !== null && typeof runsOn === "object" && !Array.isArray(runsOn)) {
     const mapping = runsOn;
-    if (Object.keys(mapping).some((key) => key !== "group" && key !== "labels")) return { class: "unknown" };
+    if (Object.keys(mapping).some((key) => key !== "group" && key !== "labels"))
+      return { class: "unknown" };
     if (Object.hasOwn(mapping, "group")) {
-      if (typeof mapping.group !== "string" || !mapping.group.trim()) return { class: "unknown" };
+      if (typeof mapping.group !== "string" || !mapping.group.trim())
+        return { class: "unknown" };
       group = mapping.group;
     }
     labels = Object.hasOwn(mapping, "labels") ? mapping.labels : [];
@@ -7496,15 +7524,26 @@ function classify(runsOn, options = {}) {
   const inList = (value, list2) => list2.some((item) => item.toLowerCase() === value);
   if (normalized.includes("self-hosted") || group !== void 0 && !group.includes("${{") && inList(group.toLowerCase(), options.selfHostedGroups ?? [])) {
     const known = options.knownLabels ?? ["self-hosted", "pod-host", "mthr-ci"];
-    return { class: "self-hosted", unknownLabels: values.filter((label) => !inList(label.toLowerCase(), known)) };
+    return {
+      class: "self-hosted",
+      unknownLabels: values.filter(
+        (label) => !inList(label.toLowerCase(), known)
+      )
+    };
   }
   const hostedLabel = (label) => /^(ubuntu|windows|macos)-.+/.test(label) || inList(label, options.hostedLabels ?? []);
-  if (group === void 0 && normalized.length > 0 && (options.overflowLabels?.length ?? 0) > 0 && normalized.every((label) => !label.includes("${{") && matchesLabelPattern(label, options.overflowLabels))) {
-    return { class: normalized.every(hostedLabel) ? "github-hosted" : "unknown", optIn: true };
+  if (group === void 0 && normalized.length > 0 && (options.overflowLabels?.length ?? 0) > 0 && normalized.every(
+    (label) => !label.includes("${{") && matchesLabelPattern(label, options.overflowLabels)
+  )) {
+    return {
+      class: normalized.every(hostedLabel) ? "github-hosted" : "unknown",
+      optIn: true
+    };
   }
   if (group === void 0 && normalized.length > 0 && normalized.every(
     (label) => !label.includes("${{") && (/^(ubuntu|windows|macos)-.+/.test(label) || inList(label, options.hostedLabels ?? []))
-  )) return { class: "github-hosted" };
+  ))
+    return { class: "github-hosted" };
   return { class: "unknown" };
 }
 function isClassAllowed(runnerClass, visibility, optIn = false) {
@@ -7523,7 +7562,8 @@ function certainDecimal(source) {
 }
 function jsonNumber(token) {
   const value = Number(token);
-  if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value)) return false;
+  if (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))
+    return false;
   const canonical = (text) => {
     const match = /^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(text);
     const mantissa = (match[2] + (match[3] ?? "")).replace(/^0+/, "");
@@ -7569,7 +7609,8 @@ function distinctJsonKeys(text) {
   return true;
 }
 function safeJson(value) {
-  if (typeof value === "number") return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
+  if (typeof value === "number")
+    return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
   if (Array.isArray(value)) return value.every(safeJson);
   if (value !== null && typeof value === "object") {
     const entries = Object.entries(value);
@@ -7593,7 +7634,13 @@ var Possibilities = class {
 var possibleValues = (value) => value instanceof Possibilities ? value.values : void 0;
 var uncertainValue = (value) => value === unresolved || value === knownTruthy || value === knownFalsy || value instanceof Possibilities;
 function possibilities(values) {
-  const unique = [...new Set(values.flatMap((value) => value instanceof Possibilities ? value.values : [value]))];
+  const unique = [
+    ...new Set(
+      values.flatMap(
+        (value) => value instanceof Possibilities ? value.values : [value]
+      )
+    )
+  ];
   return unique.length > 16 ? unresolved : unique.length === 1 ? unique[0] : new Possibilities(unique);
 }
 function mapPossible(value, convert) {
@@ -7623,21 +7670,26 @@ function truthiness(value) {
 var decimalNumber = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 var radixNumber = /^0(?:x[\da-fA-F]+|o[0-7]+)$/;
 function parseNumber(text) {
-  const token = text.replace(/^[\p{Z}\x09-\x0d\x85]+|[\p{Z}\x09-\x0d\x85]+$/gu, "");
+  const token = text.replace(
+    /^[\p{Z}\x09-\x0d\x85]+|[\p{Z}\x09-\x0d\x85]+$/gu,
+    ""
+  );
   if (radixNumber.test(token)) {
     const value = Number(token);
     return value <= 4294967295 ? value | 0 : NaN;
   }
   const decimal = token.replace(/\0+$/, "");
   if (decimalNumber.test(decimal)) return Number(decimal);
-  if (/^[+-]?infinity$/i.test(token)) return token.startsWith("-") ? -Infinity : Infinity;
+  if (/^[+-]?infinity$/i.test(token))
+    return token.startsWith("-") ? -Infinity : Infinity;
   return token === "" ? 0 : NaN;
 }
 function numericValue(value) {
   if (uncertainValue(value)) return unresolved;
   if (isPartial(value)) {
     const prefix = partialPrefix(value).toLowerCase();
-    if (!/^[a-z]/.test(prefix) || "infinity".startsWith(prefix) || parseNumber(prefix) === Infinity || "nan".startsWith(prefix)) return unresolved;
+    if (!/^[a-z]/.test(prefix) || "infinity".startsWith(prefix) || parseNumber(prefix) === Infinity || "nan".startsWith(prefix))
+      return unresolved;
     return NaN;
   }
   value = unwrapNumber(value);
@@ -7653,8 +7705,9 @@ function ordinalUpper(text) {
     if (asciiKey(upper)) return asciiKey(char) ? upper : char;
     if (Array.from(upper).length === 1) return upper;
     const code = char.codePointAt(0);
-    if (code >= 8064 && code <= 8103 && (code & 8) === 0) return String.fromCodePoint(code + 8);
-    return { "\u1FB3": "\u1FBC", "\u1FC3": "\u1FCC", "\u1FF3": "\u1FFC" }[char] ?? char;
+    if (code >= 8064 && code <= 8103 && (code & 8) === 0)
+      return String.fromCodePoint(code + 8);
+    return { \u1FB3: "\u1FBC", \u1FC3: "\u1FCC", \u1FF3: "\u1FFC" }[char] ?? char;
   }).join("");
 }
 var collection = (value) => value !== null && typeof value === "object" && !isPartial(value);
@@ -7666,7 +7719,8 @@ function equal(left, right) {
   if (uncertainValue(left) || uncertainValue(right)) return unresolved;
   left = unwrapNumber(left);
   right = unwrapNumber(right);
-  if (typeof left === "string" && typeof right === "string") return ordinalUpper(left) === ordinalUpper(right);
+  if (typeof left === "string" && typeof right === "string")
+    return ordinalUpper(left) === ordinalUpper(right);
   if (collection(left) || collection(right)) return left === right;
   const leftString = stringPrefix(left);
   const rightString = stringPrefix(right);
@@ -7700,20 +7754,24 @@ function ordered(left, right, op) {
   return less ? a < b : a > b;
 }
 function numericLiteral(token, value) {
-  if (!Number.isFinite(value) || radixNumber.test(token) || jsonNumber(token.replace(/\0+$/, ""))) return value;
+  if (!Number.isFinite(value) || radixNumber.test(token) || jsonNumber(token.replace(/\0+$/, "")))
+    return value;
   return new NumberWithUncertainText(value);
 }
 function primitiveText(value) {
   if (value instanceof NumberWithUncertainText) return unresolved;
   if (typeof value === "number" && Number.isFinite(value)) {
     const magnitude = Math.abs(value);
-    if (Object.is(value, -0) || magnitude >= 1e15 || magnitude !== 0 && magnitude < 1e-4 || Number(value.toPrecision(15)) !== value) return unresolved;
+    if (Object.is(value, -0) || magnitude >= 1e15 || magnitude !== 0 && magnitude < 1e-4 || Number(value.toPrecision(15)) !== value)
+      return unresolved;
   }
   return value === null ? "" : String(value);
 }
 function property2(value, key) {
-  if (uncertainValue(value) || uncertainValue(key) || isPartial(value) || isPartial(key)) return unresolved;
-  if (value instanceof NumberWithUncertainText || value === null || typeof value !== "object") return null;
+  if (uncertainValue(value) || uncertainValue(key) || isPartial(value) || isPartial(key))
+    return unresolved;
+  if (value instanceof NumberWithUncertainText || value === null || typeof value !== "object")
+    return null;
   if (Array.isArray(value)) {
     const number = numericValue(key);
     if (number === unresolved) return unresolved;
@@ -7784,8 +7842,10 @@ function evaluateExpression(source, scope, charge) {
       value = or(evaluate);
       if (!take(")")) invalid = true;
       canIndex = true;
-    } else if (token.startsWith("'")) value = token.slice(1, -1).replace(/''/g, "'");
-    else if (/^[+-]?(?:\d|\.)/.test(token) || /^[+-]Infinity$/i.test(token)) value = numericLiteral(token, parseNumber(token));
+    } else if (token.startsWith("'"))
+      value = token.slice(1, -1).replace(/''/g, "'");
+    else if (/^[+-]?(?:\d|\.)/.test(token) || /^[+-]Infinity$/i.test(token))
+      value = numericLiteral(token, parseNumber(token));
     else if (token === "true") value = true;
     else if (token === "false") value = false;
     else if (token === "null") value = null;
@@ -7802,7 +7862,8 @@ function evaluateExpression(source, scope, charge) {
         }
         if (!take(")")) invalid = true;
         const arg = args[0];
-        if (!evaluate || name !== "fromjson" || args.length !== 1 || typeof arg !== "string") value = unresolved;
+        if (!evaluate || name !== "fromjson" || args.length !== 1 || typeof arg !== "string")
+          value = unresolved;
         else if (arg.length > maxStringLength) value = unresolved;
         else {
           charge(arg.length);
@@ -7875,12 +7936,14 @@ function evaluateExpression(source, scope, charge) {
       const rhs = operand(evaluate && truth !== stop);
       if (!evaluate || truth === stop) continue;
       const branches = value instanceof Possibilities ? value.values : [value];
-      value = possibilities(branches.flatMap((branch) => {
-        const branchTruth = truthiness(branch);
-        if (branchTruth === stop) return [branch];
-        if (branchTruth !== unresolved) return [rhs];
-        return [marker, rhs];
-      }));
+      value = possibilities(
+        branches.flatMap((branch) => {
+          const branchTruth = truthiness(branch);
+          if (branchTruth === stop) return [branch];
+          if (branchTruth !== unresolved) return [rhs];
+          return [marker, rhs];
+        })
+      );
     }
     return value;
   };
@@ -7888,7 +7951,10 @@ function evaluateExpression(source, scope, charge) {
   const or = (evaluate) => logical(and, "||", true, knownTruthy, evaluate);
   const result = or(true);
   if (invalid || pos !== parts.length) return unresolved;
-  if (result instanceof Possibilities) return result.values.some((value) => hasUnresolved(value) || value instanceof NumberWithUncertainText) ? unresolved : result;
+  if (result instanceof Possibilities)
+    return result.values.some(
+      (value) => hasUnresolved(value) || value instanceof NumberWithUncertainText
+    ) ? unresolved : result;
   return uncertainValue(result) ? unresolved : result;
 }
 function resolve(value, scope, preserve = false, charge = () => {
@@ -7912,9 +7978,11 @@ function resolve(value, scope, preserve = false, charge = () => {
             continue;
           }
           quoted = !quoted;
-        } else if (!quoted && value[end] === "}" && value[end + 1] === "}") break;
+        } else if (!quoted && value[end] === "}" && value[end + 1] === "}")
+          break;
       }
-      if (end >= value.length) return preserve ? value : start && !matches.length ? partial(value.slice(0, start)) : unresolved;
+      if (end >= value.length)
+        return preserve ? value : start && !matches.length ? partial(value.slice(0, start)) : unresolved;
       matches.push({ start, end: end + 2, body: value.slice(start + 3, end) });
       cursor = end + 2;
     }
@@ -7940,22 +8008,28 @@ function resolve(value, scope, preserve = false, charge = () => {
         return partial(prefix);
       }
       const literalLength = match.start - previous;
-      if (result.length + literalLength + expanded.length > maxStringLength) return unresolved;
+      if (result.length + literalLength + expanded.length > maxStringLength)
+        return unresolved;
       charge(literalLength + expanded.length);
       result += value.slice(previous, match.start) + expanded;
       previous = match.end;
     }
-    if (result.length + value.length - previous > maxStringLength) return unresolved;
+    if (result.length + value.length - previous > maxStringLength)
+      return unresolved;
     charge(value.length - previous);
     result += value.slice(previous);
     return result.includes("${{") ? preserve ? result : unresolved : result;
   }
-  if (Array.isArray(value)) return value.map((v) => resolve(v, scope, preserve, charge, depth + 1));
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => {
-    if (k.length > maxStringLength) throw new Error("string limit");
-    charge(k.length);
-    return [k, resolve(v, scope, preserve, charge, depth + 1)];
-  }));
+  if (Array.isArray(value))
+    return value.map((v) => resolve(v, scope, preserve, charge, depth + 1));
+  if (value !== null && typeof value === "object")
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => {
+        if (k.length > maxStringLength) throw new Error("string limit");
+        charge(k.length);
+        return [k, resolve(v, scope, preserve, charge, depth + 1)];
+      })
+    );
   return value;
 }
 function hasUnresolved(value) {
@@ -7966,20 +8040,26 @@ function hasUnresolved(value) {
 var isUnknown = (value) => isPartial(value) || !!possibleValues(value);
 var record = (v) => v !== null && typeof v === "object" && !Array.isArray(v) && !possibleValues(v);
 function compare(a, b) {
-  if (a === unresolved || b === unresolved || isUnknown(a) || isUnknown(b)) return "uncertain";
+  if (a === unresolved || b === unresolved || isUnknown(a) || isUnknown(b))
+    return "uncertain";
   const combine = (values) => values.includes("different") ? "different" : values.includes("uncertain") ? "uncertain" : "equal";
-  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length ? combine(a.map((v, i) => compare(v, b[i]))) : "different";
+  if (Array.isArray(a) && Array.isArray(b))
+    return a.length === b.length ? combine(a.map((v, i) => compare(v, b[i]))) : "different";
   if (record(a) && record(b)) {
     const left = normalize(a), right = normalize(b);
-    if (!left || !right || Object.keys(left).length !== Object.keys(right).length || !Object.keys(left).every((k) => Object.hasOwn(right, k))) return "different";
+    if (!left || !right || Object.keys(left).length !== Object.keys(right).length || !Object.keys(left).every((k) => Object.hasOwn(right, k)))
+      return "different";
     return combine(Object.keys(left).map((k) => compare(left[k], right[k])));
   }
   return a === b ? "equal" : "different";
 }
 function normalize(value) {
   if (Object.keys(value).some((key) => !asciiKey(key))) return void 0;
-  const entries = Object.entries(value).map(([key, v]) => [key.toLowerCase(), v]);
-  if (new Set(entries.map(([key]) => key)).size !== entries.length) return void 0;
+  const entries = Object.entries(value).map(
+    ([key, v]) => [key.toLowerCase(), v]
+  );
+  if (new Set(entries.map(([key]) => key)).size !== entries.length)
+    return void 0;
   return Object.fromEntries(entries);
 }
 function safeKeys(value) {
@@ -7996,7 +8076,9 @@ function validMatrixStructure(raw) {
     if (wildcard(value)) return true;
     if (!Array.isArray(value)) return false;
     if (key !== "include" && key !== "exclude") return true;
-    return value.every((item) => wildcard(item) || record(item) && !!normalize(item));
+    return value.every(
+      (item) => wildcard(item) || record(item) && !!normalize(item)
+    );
   });
 }
 function expandMatrix(raw, inputs, charge = () => {
@@ -8004,28 +8086,52 @@ function expandMatrix(raw, inputs, charge = () => {
   try {
     return expand(raw, inputs, charge);
   } catch (error) {
-    if (error instanceof Error && error.message === "matrix expansion limit") return { status: "limit" };
+    if (error instanceof Error && error.message === "matrix expansion limit")
+      return { status: "limit" };
     throw error;
   }
 }
 function expand(raw, inputs, charge) {
   if (raw === void 0) return { status: "ok", rows: [{}] };
-  const obscure = (value) => possibleValues(value) ? unresolved : isPartial(value) ? value : Array.isArray(value) ? value.map(obscure) : record(value) ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, obscure(item)])) : value;
-  const resolved = obscure(resolve(raw, { inputs, matrix: unresolved }, false, charge));
-  if (resolved === unresolved || isUnknown(resolved)) return { status: "ok", rows: [unresolved] };
+  const obscure = (value) => possibleValues(value) ? unresolved : isPartial(value) ? value : Array.isArray(value) ? value.map(obscure) : record(value) ? Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [
+      key,
+      obscure(item)
+    ])
+  ) : value;
+  const resolved = obscure(
+    resolve(raw, { inputs, matrix: unresolved }, false, charge)
+  );
+  if (resolved === unresolved || isUnknown(resolved))
+    return { status: "ok", rows: [unresolved] };
   if (!record(resolved) || !safeKeys(resolved)) return { status: "invalid" };
   const matrix = normalize(resolved);
   if (!matrix) return { status: "invalid" };
-  const { include: rawInclude = [], exclude: rawExclude = [], ...rawAxes } = matrix;
+  const {
+    include: rawInclude = [],
+    exclude: rawExclude = [],
+    ...rawAxes
+  } = matrix;
   const list2 = (value) => isUnknown(value) ? unresolved : Array.isArray(value) ? value.map((item) => isUnknown(item) ? unresolved : item) : value;
   const include = list2(rawInclude), exclude = list2(rawExclude);
-  const axes = Object.fromEntries(Object.entries(rawAxes).map(([key, value]) => [key, isUnknown(value) ? unresolved : value]));
-  if (include !== unresolved && (!Array.isArray(include) || !include.every((v) => v === unresolved || record(v))) || exclude !== unresolved && (!Array.isArray(exclude) || !exclude.every((v) => v === unresolved || record(v))) || Object.values(axes).some((v) => v !== unresolved && !Array.isArray(v))) return { status: "invalid" };
+  const axes = Object.fromEntries(
+    Object.entries(rawAxes).map(([key, value]) => [
+      key,
+      isUnknown(value) ? unresolved : value
+    ])
+  );
+  if (include !== unresolved && (!Array.isArray(include) || !include.every((v) => v === unresolved || record(v))) || exclude !== unresolved && (!Array.isArray(exclude) || !exclude.every((v) => v === unresolved || record(v))) || Object.values(axes).some((v) => v !== unresolved && !Array.isArray(v)))
+    return { status: "invalid" };
   const unknownInclude = include === unresolved || Array.isArray(include) && include.includes(unresolved);
   const unknownExclude = exclude === unresolved || Array.isArray(exclude) && exclude.includes(unresolved);
-  const additions = (Array.isArray(include) ? include.filter(record) : []).map(normalize);
-  const exclusions = (Array.isArray(exclude) ? exclude.filter(record) : []).map(normalize);
-  if (additions.some((v) => !v) || exclusions.some((v) => !v)) return { status: "invalid" };
+  const additions = (Array.isArray(include) ? include.filter(record) : []).map(
+    normalize
+  );
+  const exclusions = (Array.isArray(exclude) ? exclude.filter(record) : []).map(
+    normalize
+  );
+  if (additions.some((v) => !v) || exclusions.some((v) => !v))
+    return { status: "invalid" };
   const included = additions;
   const excluded = exclusions;
   const match = (item, entry, include2) => {
@@ -8041,7 +8147,12 @@ function expand(raw, inputs, charge) {
     }
     return unknown ? void 0 : true;
   };
-  const axisEntries = Object.entries(axes).map(([key, values]) => [key, values === unresolved ? [unresolved] : values]);
+  const axisEntries = Object.entries(axes).map(
+    ([key, values]) => [
+      key,
+      values === unresolved ? [unresolved] : values
+    ]
+  );
   const originals = [];
   const standalone = [];
   let expansionWork = 0;
@@ -8064,7 +8175,11 @@ function expand(raw, inputs, charge) {
         if (matches === true) return;
         if (matches === void 0) possible = true;
       }
-      originals.push({ original: item, rows: [item], uncertainExclude: possible });
+      originals.push({
+        original: item,
+        rows: [item],
+        uncertainExclude: possible
+      });
       if (originals.length > 256) exceeded = true;
       return;
     }
@@ -8083,13 +8198,22 @@ function expand(raw, inputs, charge) {
       if (++expansionWork > 1e4) throw new Error("matrix expansion limit");
       const matches = match(item.original, addition, true);
       if (matches === true && !item.uncertainExclude) guaranteedMatch = true;
-      if (matches !== false) item.rows = [...matches === void 0 ? item.rows : [], ...item.rows.map((row) => ({ ...row, ...addition }))];
-      if (item.rows.length + standalone.length > 256) throw new Error("matrix expansion limit");
+      if (matches !== false)
+        item.rows = [
+          ...matches === void 0 ? item.rows : [],
+          ...item.rows.map((row) => ({ ...row, ...addition }))
+        ];
+      if (item.rows.length + standalone.length > 256)
+        throw new Error("matrix expansion limit");
     }
     if (!guaranteedMatch) standalone.push({ ...addition });
-    if (originals.reduce((n, item) => n + item.rows.length, standalone.length) > 256) throw new Error("matrix expansion limit");
+    if (originals.reduce((n, item) => n + item.rows.length, standalone.length) > 256)
+      throw new Error("matrix expansion limit");
   }
-  const rows = [...originals.flatMap((item) => item.rows), ...standalone];
+  const rows = [
+    ...originals.flatMap((item) => item.rows),
+    ...standalone
+  ];
   if (unknownInclude) rows.unshift(unresolved);
   return { status: "ok", rows };
 }
@@ -8098,15 +8222,24 @@ function expand(raw, inputs, charge) {
 var import_yaml = __toESM(require_dist(), 1);
 function validateYaml(node, aliasTarget, path = [], depth = 0, budget = { nodes: 0, aliasOffset: 0 }, active = /* @__PURE__ */ new Set()) {
   const offset = node?.range?.[0] ?? 0;
-  if (++budget.nodes > 75e3 || depth > 100) return { message: "Workflow YAML structure limit exceeded", offset };
+  if (++budget.nodes > 75e3 || depth > 100)
+    return { message: "Workflow YAML structure limit exceeded", offset };
   if (!node || typeof node !== "object") return;
   if ((0, import_yaml.isAlias)(node)) {
     if (!active.size) budget.aliasOffset = offset;
     const target = aliasTarget(node);
     if (!target) return;
-    if (active.has(target)) return { message: "Recursive workflow YAML alias", offset };
+    if (active.has(target))
+      return { message: "Recursive workflow YAML alias", offset };
     active.add(target);
-    const error = validateYaml(target, aliasTarget, path, depth + 1, budget, active);
+    const error = validateYaml(
+      target,
+      aliasTarget,
+      path,
+      depth + 1,
+      budget,
+      active
+    );
     active.delete(target);
     return error;
   }
@@ -8116,27 +8249,58 @@ function validateYaml(node, aliasTarget, path = [], depth = 0, budget = { nodes:
     const compared = path.length === 0 || path[0] === "jobs" && (path.length <= 2 || path[2] === "strategy" && (path.length <= 4 || path[3] === "matrix") || path[2] === "with" && path.length === 3) || path[0] === "on" && (path.length <= 2 || path[2] === "inputs" && path.length <= 4);
     for (const pair of node.items) {
       const keyOffset = pair.key?.range?.[0] ?? offset;
-      if (!(0, import_yaml.isScalar)(pair.key) || pair.key.value === null || typeof pair.key.value === "object") return { message: "Workflow YAML mapping key must be a scalar", offset: keyOffset };
+      if (!(0, import_yaml.isScalar)(pair.key) || pair.key.value === null || typeof pair.key.value === "object")
+        return {
+          message: "Workflow YAML mapping key must be a scalar",
+          offset: keyOffset
+        };
       const name = String(pair.key.value);
       const lower = name.toLowerCase();
-      if (name === "<<" && pair.key.type === "PLAIN") return { message: "Workflow YAML merge keys are unsupported", offset: keyOffset };
-      if (keys.has(name)) return { message: `Duplicate workflow YAML key: ${name}`, offset: keyOffset };
-      if (compared && folded.has(lower)) return { message: `Case-insensitive workflow YAML key collision: ${name}`, offset: keyOffset };
+      if (name === "<<" && pair.key.type === "PLAIN")
+        return {
+          message: "Workflow YAML merge keys are unsupported",
+          offset: keyOffset
+        };
+      if (keys.has(name))
+        return {
+          message: `Duplicate workflow YAML key: ${name}`,
+          offset: keyOffset
+        };
+      if (compared && folded.has(lower))
+        return {
+          message: `Case-insensitive workflow YAML key collision: ${name}`,
+          offset: keyOffset
+        };
       keys.add(name);
       folded.add(lower);
-      const error = validateYaml(pair.value, aliasTarget, [...path, lower], depth + 1, budget, active);
+      const error = validateYaml(
+        pair.value,
+        aliasTarget,
+        [...path, lower],
+        depth + 1,
+        budget,
+        active
+      );
       if (error) return error;
     }
   } else if ((0, import_yaml.isSeq)(node)) {
     for (const item of node.items) {
-      const error = validateYaml(item, aliasTarget, path, depth + 1, budget, active);
+      const error = validateYaml(
+        item,
+        aliasTarget,
+        path,
+        depth + 1,
+        budget,
+        active
+      );
       if (error) return error;
     }
   } else if ((0, import_yaml.isScalar)(node)) {
     if (node.type === "PLAIN" && (typeof node.value === "number" || node.value === unresolved)) {
       const source = node.source ?? "";
       if (!certainDecimal(source)) {
-        if (path[0] === "jobs" && path[2] === "runs-on") return { message: "Invalid runs-on declaration", offset };
+        if (path[0] === "jobs" && path[2] === "runs-on")
+          return { message: "Invalid runs-on declaration", offset };
         node.value = unresolved;
       }
     }
@@ -8146,7 +8310,9 @@ function validateYaml(node, aliasTarget, path = [], depth = 0, budget = { nodes:
 // packages/runner-policy/src/references.ts
 var isCommit = (ref) => /^[0-9a-f]{40}$/i.test(ref);
 function validRef(ref) {
-  return !!ref && !ref.includes("${{") && ref !== "@" && !ref.startsWith("/") && !ref.endsWith("/") && !ref.endsWith(".") && !ref.includes("..") && !ref.includes("//") && !ref.includes("@{") && !/[\x00-\x20\x7f ~^:?*\[\\]/.test(ref) && ref.split("/").every((part) => !!part && !part.startsWith(".") && !part.endsWith(".lock"));
+  return !!ref && !ref.includes("${{") && ref !== "@" && !ref.startsWith("/") && !ref.endsWith("/") && !ref.endsWith(".") && !ref.includes("..") && !ref.includes("//") && !ref.includes("@{") && !/[\x00-\x20\x7f ~^:?*\[\\]/.test(ref) && ref.split("/").every(
+    (part) => !!part && !part.startsWith(".") && !part.endsWith(".lock")
+  );
 }
 function validRequest(request) {
   return /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(request.owner) && /^[A-Za-z0-9_.-]+$/.test(request.repo) && request.repo !== "." && request.repo !== ".." && request.path.split("/").every((part) => !!part && part !== "." && part !== "..") && validRef(request.ref);
@@ -8163,11 +8329,15 @@ function validRunner(value) {
   return labels(value) || record2(value) && Object.keys(value).every((k) => k === "group" || k === "labels") && (!Object.hasOwn(value, "group") || scalar(value.group)) && (!Object.hasOwn(value, "labels") || labels(value.labels));
 }
 function runnerValue(value) {
-  if (possibleValues(value)) return `possible values: ${JSON.stringify(possibleValues(value))}`;
+  if (possibleValues(value))
+    return `possible values: ${JSON.stringify(possibleValues(value))}`;
   if (value === unresolved) return "${{ unresolved }}";
   if (isPartial(value)) return `${partialPrefix(value)}\${{ unresolved }}`;
   if (Array.isArray(value)) return value.map(runnerValue);
-  if (record2(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, runnerValue(item)]));
+  if (record2(value))
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, runnerValue(item)])
+    );
   return value;
 }
 function containsPossibilities(value) {
@@ -8176,17 +8346,41 @@ function containsPossibilities(value) {
 function couldBeAllowed(value, visibility, options, budget = { remaining: 256 }) {
   if (--budget.remaining < 0) return true;
   const choices = possibleValues(value);
-  if (choices) return choices.some((choice) => couldBeAllowed(choice, visibility, options, budget));
+  if (choices)
+    return choices.some(
+      (choice) => couldBeAllowed(choice, visibility, options, budget)
+    );
   if (Array.isArray(value)) {
     const index = value.findIndex((item) => possibleValues(item));
-    if (index >= 0) return possibleValues(value[index]).some((choice) => couldBeAllowed(value.map((item, i) => i === index ? choice : item), visibility, options, budget));
+    if (index >= 0)
+      return possibleValues(value[index]).some(
+        (choice) => couldBeAllowed(
+          value.map((item, i) => i === index ? choice : item),
+          visibility,
+          options,
+          budget
+        )
+      );
   }
   if (record2(value)) {
-    const key = Object.keys(value).find((k) => possibleValues(value[k]) || Array.isArray(value[k]) && value[k].some((item) => possibleValues(item)));
+    const key = Object.keys(value).find(
+      (k) => possibleValues(value[k]) || Array.isArray(value[k]) && value[k].some((item) => possibleValues(item))
+    );
     if (key) {
       const item = value[key];
-      const variants = possibleValues(item) ?? item.flatMap((entry, i, list2) => possibleValues(entry)?.map((choice) => list2.map((v, j) => i === j ? choice : v)) ?? []);
-      return variants.some((choice) => couldBeAllowed({ ...value, [key]: choice }, visibility, options, budget));
+      const variants = possibleValues(item) ?? item.flatMap(
+        (entry, i, list2) => possibleValues(entry)?.map(
+          (choice) => list2.map((v, j) => i === j ? choice : v)
+        ) ?? []
+      );
+      return variants.some(
+        (choice) => couldBeAllowed(
+          { ...value, [key]: choice },
+          visibility,
+          options,
+          budget
+        )
+      );
     }
   }
   if (value === unresolved) return true;
@@ -8196,21 +8390,35 @@ function couldBeAllowed(value, visibility, options, budget = { remaining: 256 })
   if (visibility === "public") {
     return (!mapping || mapping.group === void 0 || mapping.group === unresolved || isPartial(mapping.group) && !partialPrefix(mapping.group)) && values.every((label) => {
       if (label === unresolved) return true;
-      if (!isPartial(label)) return classify(label, options).class === "github-hosted";
+      if (!isPartial(label))
+        return classify(label, options).class === "github-hosted";
       const prefix = partialPrefix(label).toLowerCase();
-      return ["ubuntu-", "windows-", "macos-", ...(options?.hostedLabels ?? []).map((item) => item.toLowerCase())].some((hosted) => hosted.startsWith(prefix) || prefix.startsWith(hosted));
+      return [
+        "ubuntu-",
+        "windows-",
+        "macos-",
+        ...(options?.hostedLabels ?? []).map((item) => item.toLowerCase())
+      ].some(
+        (hosted) => hosted.startsWith(prefix) || prefix.startsWith(hosted)
+      );
     });
   }
   if (visibility !== "private" && visibility !== "internal") return false;
-  if (values.some((label) => label === unresolved || isPartial(label))) return true;
-  if ((mapping?.group === unresolved || isPartial(mapping?.group)) && (options?.selfHostedGroups?.length ?? 0) > 0) return true;
-  const withoutUnknownGroup = mapping?.group === unresolved || isPartial(mapping?.group) ? Object.fromEntries(Object.entries(mapping).filter(([key]) => key !== "group")) : value;
+  if (values.some((label) => label === unresolved || isPartial(label)))
+    return true;
+  if ((mapping?.group === unresolved || isPartial(mapping?.group)) && (options?.selfHostedGroups?.length ?? 0) > 0)
+    return true;
+  const withoutUnknownGroup = mapping?.group === unresolved || isPartial(mapping?.group) ? Object.fromEntries(
+    Object.entries(mapping).filter(([key]) => key !== "group")
+  ) : value;
   const classified = classify(withoutUnknownGroup, options);
   return classified.class === "self-hosted" || "optIn" in classified && !!classified.optIn;
 }
 function inputValue(type, value, dispatch = false) {
-  if (possibleValues(value)) return mapPossible(value, (choice) => inputValue(type, choice, dispatch));
-  if (!dispatch && type !== "string" && type !== "number" && type !== "boolean") return unresolved;
+  if (possibleValues(value))
+    return mapPossible(value, (choice) => inputValue(type, choice, dispatch));
+  if (!dispatch && type !== "string" && type !== "number" && type !== "boolean")
+    return unresolved;
   if (type === "string" || type === "choice" || type === "environment") {
     if (isPartial(value)) return value;
     return typeof value === "string" ? value : typeof value === "boolean" || typeof value === "number" && Number.isFinite(value) && Math.abs(value) < 1e15 && !Object.is(value, -0) ? String(value) : unresolved;
@@ -8224,8 +8432,14 @@ async function lint(options) {
   const cache = /* @__PURE__ */ new Map();
   const exceptions = (options.allowUnresolved ?? []).map((entry) => {
     const match = /^([^/:]+\.ya?ml):([A-Za-z_][A-Za-z0-9_-]*)$/.exec(entry);
-    if (!match || match[1].includes("..")) throw new Error(`Malformed allowUnresolved entry: ${entry}`);
-    return { entry, file: `.github/workflows/${match[1]}`, job: match[2], matched: false };
+    if (!match || match[1].includes(".."))
+      throw new Error(`Malformed allowUnresolved entry: ${entry}`);
+    return {
+      entry,
+      file: `.github/workflows/${match[1]}`,
+      job: match[2],
+      matched: false
+    };
   });
   let activeSource;
   let checkedJobs = [];
@@ -8237,7 +8451,10 @@ async function lint(options) {
   let work = 0;
   let capped = false;
   function add(target, finding) {
-    const key = JSON.stringify([target === result.violations ? "v" : "w", finding]);
+    const key = JSON.stringify([
+      target === result.violations ? "v" : "w",
+      finding
+    ]);
     if (!seen.has(key)) {
       seen.add(key);
       target.push(finding);
@@ -8248,17 +8465,37 @@ async function lint(options) {
       add(result.violations, finding);
       return;
     }
-    const allowed = ["unresolved-runner", "remote-unavailable", "remote-unreadable", "unresolved-inputs"].includes(finding.reason) ? exceptions.filter((e) => checkedJobs.some((j) => j.file === e.file && j.job === e.job)) : [];
+    const allowed = [
+      "unresolved-runner",
+      "remote-unavailable",
+      "remote-unreadable",
+      "unresolved-inputs"
+    ].includes(finding.reason) ? exceptions.filter(
+      (e) => checkedJobs.some((j) => j.file === e.file && j.job === e.job)
+    ) : [];
     if (allowed.length) {
       allowed.forEach((e) => {
         e.matched = true;
       });
-      add(result.warnings, { ...finding, message: `${finding.message} (allowed by allowUnresolved)` });
-    } else if (finding.reason === "remote-unavailable" && options.unavailable === "warn") add(result.warnings, finding);
+      add(result.warnings, {
+        ...finding,
+        message: `${finding.message} (allowed by allowUnresolved)`
+      });
+    } else if (finding.reason === "remote-unavailable" && options.unavailable === "warn")
+      add(result.warnings, finding);
     else add(result.violations, finding);
   }
   function problem(file, line, chain, message, runsOn = void 0, runnerClass = "unknown", reason = "invalid") {
-    report({ file, line, chain, runsOn, class: runnerClass, message, reason, source: activeSource ?? { file, line } });
+    report({
+      file,
+      line,
+      chain,
+      runsOn,
+      class: runnerClass,
+      message,
+      reason,
+      source: activeSource ?? { file, line }
+    });
   }
   function load(file, remote) {
     const key = remote ? remoteKey(remote) : file;
@@ -8274,9 +8511,28 @@ async function lint(options) {
         } catch {
           response = { status: "unavailable" };
         }
-        if (response.status === "too-large") return { error: "Workflow exceeds size limit", line: 1, read: false, limit: true };
-        if (response.status !== "found") return { error: "Workflow could not be read", line: 1, read: true, unavailable: response.status === "unavailable", rejected: response.status === "rejected" };
-        if (!isCommit(response.commit ?? "") || isCommit(remote.ref) && response.commit.toLowerCase() !== remote.ref.toLowerCase()) return { error: "Workflow commit is unreadable", line: 1, read: true, rejected: true };
+        if (response.status === "too-large")
+          return {
+            error: "Workflow exceeds size limit",
+            line: 1,
+            read: false,
+            limit: true
+          };
+        if (response.status !== "found")
+          return {
+            error: "Workflow could not be read",
+            line: 1,
+            read: true,
+            unavailable: response.status === "unavailable",
+            rejected: response.status === "rejected"
+          };
+        if (!isCommit(response.commit ?? "") || isCommit(remote.ref) && response.commit.toLowerCase() !== remote.ref.toLowerCase())
+          return {
+            error: "Workflow commit is unreadable",
+            line: 1,
+            read: true,
+            rejected: true
+          };
         commit = response.commit.toLowerCase();
         text = response.text;
       } else {
@@ -8285,63 +8541,110 @@ async function lint(options) {
         } catch {
           return { error: "Workflow could not be read", line: 1, read: true };
         }
-        if (text === void 0) return { error: "Workflow could not be read", line: 1, read: true };
+        if (text === void 0)
+          return { error: "Workflow could not be read", line: 1, read: true };
       }
-      if (text.length > 2e6) return { error: "Workflow exceeds size limit", line: 1, read: false, limit: !!remote };
+      if (text.length > 2e6)
+        return {
+          error: "Workflow exceeds size limit",
+          line: 1,
+          read: false,
+          limit: !!remote
+        };
       const counter = new import_yaml2.LineCounter();
       try {
-        const doc = (0, import_yaml2.parseDocument)(text, { lineCounter: counter, uniqueKeys: false });
+        const doc = (0, import_yaml2.parseDocument)(text, {
+          lineCounter: counter,
+          uniqueKeys: false
+        });
         if (doc.errors.length || !(0, import_yaml2.isMap)(doc.contents)) {
           const offset = doc.errors[0]?.pos[0] ?? 0;
-          return { error: doc.errors.length ? `Invalid workflow YAML: ${doc.errors[0].message}` : "Workflow must be a mapping", line: counter.linePos(offset).line, read: false };
+          return {
+            error: doc.errors.length ? `Invalid workflow YAML: ${doc.errors[0].message}` : "Workflow must be a mapping",
+            line: counter.linePos(offset).line,
+            read: false
+          };
         }
         const budget = { nodes: 0, aliasOffset: 0 };
-        const invalid = validateYaml(doc.contents, (alias) => alias.resolve(doc), [], 0, budget);
-        if (invalid) return { error: invalid.message, line: counter.linePos(invalid.offset).line, read: false };
+        const invalid = validateYaml(
+          doc.contents,
+          (alias) => alias.resolve(doc),
+          [],
+          0,
+          budget
+        );
+        if (invalid)
+          return {
+            error: invalid.message,
+            line: counter.linePos(invalid.offset).line,
+            read: false
+          };
         let data2;
         try {
           data2 = doc.toJS();
         } catch (error) {
-          return { error: `Invalid workflow YAML: ${error instanceof Error ? error.message : "alias expansion failed"}`, line: counter.linePos(budget.aliasOffset).line, read: false };
+          return {
+            error: `Invalid workflow YAML: ${error instanceof Error ? error.message : "alias expansion failed"}`,
+            line: counter.linePos(budget.aliasOffset).line,
+            read: false
+          };
         }
-        if (!record2(data2)) return { error: "Workflow must be a mapping", line: 1, read: false };
+        if (!record2(data2))
+          return { error: "Workflow must be a mapping", line: 1, read: false };
         const lines = /* @__PURE__ */ new Map();
         const pins = [];
         const pin = (pair, occurrence) => {
           const value = (0, import_yaml2.isAlias)(pair.value) ? pair.value.resolve(doc) : pair.value;
-          if (String(pair.key?.value) !== "uses" || !(0, import_yaml2.isScalar)(value) || typeof value.value !== "string") return;
+          if (String(pair.key?.value) !== "uses" || !(0, import_yaml2.isScalar)(value) || typeof value.value !== "string")
+            return;
           const uses = value.value;
-          if (!/^(?:\.\/|\$\/|docker:\/\/)/.test(uses) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@[^@\s]+$/.test(uses) && !/^[0-9a-f]{40}$/i.test(uses.slice(uses.lastIndexOf("@") + 1))) {
-            pins.push({ line: counter.linePos(occurrence ?? pair.key?.range?.[0] ?? 0).line, uses });
+          if (!/^(?:\.\/|\$\/|docker:\/\/)/.test(uses) && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+(?:\/[^@\s]+)?@[^@\s]+$/.test(
+            uses
+          ) && !/^[0-9a-f]{40}$/i.test(uses.slice(uses.lastIndexOf("@") + 1))) {
+            pins.push({
+              line: counter.linePos(
+                occurrence ?? pair.key?.range?.[0] ?? 0
+              ).line,
+              uses
+            });
           }
         };
         for (const pair of doc.contents.items) {
-          if (String(pair.key?.value) !== "jobs" || !(0, import_yaml2.isMap)(pair.value)) continue;
+          if (String(pair.key?.value) !== "jobs" || !(0, import_yaml2.isMap)(pair.value))
+            continue;
           for (const job of pair.value.items) {
             const id = String(job.key?.value);
             const jobOffset = job.key?.range?.[0] ?? 0;
             lines.set(id, counter.linePos(jobOffset).line);
             const jobValue = (0, import_yaml2.isAlias)(job.value) ? job.value.resolve(doc) : job.value;
-            if ((0, import_yaml2.isMap)(jobValue)) for (const field of jobValue.items) {
-              pin(field, (0, import_yaml2.isAlias)(job.value) ? jobOffset : void 0);
-              if (String(field.key?.value) === "steps") {
-                const steps = (0, import_yaml2.isAlias)(field.value) ? field.value.resolve(doc) : field.value;
-                const stepsOffset = (0, import_yaml2.isAlias)(job.value) ? jobOffset : (0, import_yaml2.isAlias)(field.value) ? field.value.range?.[0] : void 0;
-                if ((0, import_yaml2.isSeq)(steps)) for (const step of steps.items) {
-                  const stepValue = (0, import_yaml2.isAlias)(step) ? step.resolve(doc) : step;
-                  const occurrence = stepsOffset ?? ((0, import_yaml2.isAlias)(step) ? step.range?.[0] : void 0);
-                  if ((0, import_yaml2.isMap)(stepValue)) for (const item of stepValue.items) pin(item, occurrence);
+            if ((0, import_yaml2.isMap)(jobValue))
+              for (const field of jobValue.items) {
+                pin(field, (0, import_yaml2.isAlias)(job.value) ? jobOffset : void 0);
+                if (String(field.key?.value) === "steps") {
+                  const steps = (0, import_yaml2.isAlias)(field.value) ? field.value.resolve(doc) : field.value;
+                  const stepsOffset = (0, import_yaml2.isAlias)(job.value) ? jobOffset : (0, import_yaml2.isAlias)(field.value) ? field.value.range?.[0] : void 0;
+                  if ((0, import_yaml2.isSeq)(steps))
+                    for (const step of steps.items) {
+                      const stepValue = (0, import_yaml2.isAlias)(step) ? step.resolve(doc) : step;
+                      const occurrence = stepsOffset ?? ((0, import_yaml2.isAlias)(step) ? step.range?.[0] : void 0);
+                      if ((0, import_yaml2.isMap)(stepValue))
+                        for (const item of stepValue.items)
+                          pin(item, occurrence);
+                    }
                 }
+                const key2 = String(field.key?.value);
+                const offset = field.key?.range?.[0] ?? jobOffset;
+                lines.set(`${id}:${key2}`, counter.linePos(offset).line);
               }
-              const key2 = String(field.key?.value);
-              const offset = field.key?.range?.[0] ?? jobOffset;
-              lines.set(`${id}:${key2}`, counter.linePos(offset).line);
-            }
           }
         }
         return { workflow: { data: data2, lines, pins, commit } };
       } catch (error) {
-        return { error: `Invalid workflow YAML: ${error instanceof Error ? error.message : "unknown error"}`, line: 1, read: false };
+        return {
+          error: `Invalid workflow YAML: ${error instanceof Error ? error.message : "unknown error"}`,
+          line: 1,
+          read: false
+        };
       }
     })();
     cache.set(key, promise);
@@ -8349,19 +8652,27 @@ async function lint(options) {
   }
   function triggers(on) {
     if (typeof on === "string" && on) return [on];
-    if (Array.isArray(on) && on.length && on.every((v) => typeof v === "string" && v)) return on;
+    if (Array.isArray(on) && on.length && on.every((v) => typeof v === "string" && v))
+      return on;
     if (record2(on) && Object.keys(on).length) return Object.keys(on);
     return void 0;
   }
   function defaults(definitions, dispatch = false) {
     if (!record2(definitions)) return {};
-    return Object.fromEntries(Object.entries(definitions).map(([key, raw]) => {
-      const def = record2(raw) ? raw : {};
-      const type = dispatch && def.type === void 0 ? "string" : def.type;
-      const value = Object.hasOwn(def, "default") ? def.default : type === "boolean" ? false : type === "number" ? 0 : "";
-      const resolved = resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge);
-      return [key, inputValue(type, resolved, dispatch)];
-    }));
+    return Object.fromEntries(
+      Object.entries(definitions).map(([key, raw]) => {
+        const def = record2(raw) ? raw : {};
+        const type = dispatch && def.type === void 0 ? "string" : def.type;
+        const value = Object.hasOwn(def, "default") ? def.default : type === "boolean" ? false : type === "number" ? 0 : "";
+        const resolved = resolve(
+          value,
+          { inputs: unresolved, matrix: unresolved },
+          false,
+          charge
+        );
+        return [key, inputValue(type, resolved, dispatch)];
+      })
+    );
   }
   function contexts(on, events, file, workflow, id, job, inputValues) {
     const all = [];
@@ -8372,14 +8683,20 @@ async function lint(options) {
       const collect = (value) => {
         if (typeof value === "string") strings.push(value);
         else if (Array.isArray(value)) value.forEach(collect);
-        else if (record2(value)) for (const [key, item] of Object.entries(value)) {
-          strings.push(key);
-          collect(item);
-        }
+        else if (record2(value))
+          for (const [key, item] of Object.entries(value)) {
+            strings.push(key);
+            collect(item);
+          }
       };
-      if (record2(job)) [job["runs-on"], job.strategy, job.uses, job.with].forEach(collect);
+      if (record2(job))
+        [job["runs-on"], job.strategy, job.uses, job.with].forEach(collect);
       const relevant = strings.join("\n").toLowerCase();
-      const computed = strings.some((value) => value.includes("${{") && /\binputs\b/i.test(value.replace(/\binputs\s*\[\s*'(?:[^']|'')*'\s*\]/gi, "").replace(/\binputs\s*\.\s*[a-z_][\w-]*/gi, "")));
+      const computed = strings.some(
+        (value) => value.includes("${{") && /\binputs\b/i.test(
+          value.replace(/\binputs\s*\[\s*'(?:[^']|'')*'\s*\]/gi, "").replace(/\binputs\s*\.\s*[a-z_][\w-]*/gi, "")
+        )
+      );
       let variants = [{}];
       for (const [key, raw] of Object.entries(defs)) {
         if (!computed && !relevant.includes(key.toLowerCase())) {
@@ -8390,18 +8707,40 @@ async function lint(options) {
         if (!uniqueValues) {
           const def = record2(raw) ? raw : {};
           const fallback = defaults({ [key]: def }, true)[key];
-          const values = def.type === "boolean" ? [true, false] : def.type === "number" && typeof fallback === "number" ? [fallback, Object.hasOwn(def, "default") ? String(fallback) : ""] : def.type === "choice" && Array.isArray(def.options) && def.options.length ? def.options.map((value) => inputValue(def.type, resolve(value, { inputs: unresolved, matrix: unresolved }, false, charge), true)) : [fallback];
-          if (Object.hasOwn(def, "default") && !values.includes(fallback)) values.push(fallback);
+          const values = def.type === "boolean" ? [true, false] : def.type === "number" && typeof fallback === "number" ? [
+            fallback,
+            Object.hasOwn(def, "default") ? String(fallback) : ""
+          ] : def.type === "choice" && Array.isArray(def.options) && def.options.length ? def.options.map(
+            (value) => inputValue(
+              def.type,
+              resolve(
+                value,
+                { inputs: unresolved, matrix: unresolved },
+                false,
+                charge
+              ),
+              true
+            )
+          ) : [fallback];
+          if (Object.hasOwn(def, "default") && !values.includes(fallback))
+            values.push(fallback);
           uniqueValues = [...new Set(values)];
           inputValues.set(key, uniqueValues);
         }
         if (variants.length * uniqueValues.length > 256) {
-          problem(file, workflow.lines.get(id) ?? 1, [`job "${id}"`], "Workflow dispatch expansion limit exceeded");
+          problem(
+            file,
+            workflow.lines.get(id) ?? 1,
+            [`job "${id}"`],
+            "Workflow dispatch expansion limit exceeded"
+          );
           all.push(unresolved);
           variants = [];
           break;
         }
-        variants = variants.flatMap((v) => uniqueValues.map((value) => ({ ...v, [key]: value })));
+        variants = variants.flatMap(
+          (v) => uniqueValues.map((value) => ({ ...v, [key]: value }))
+        );
       }
       all.push(...variants);
     }
@@ -8415,10 +8754,27 @@ async function lint(options) {
     }
     const hasRuns = Object.hasOwn(raw, "runs-on");
     if (hasRuns === Object.hasOwn(raw, "uses")) {
-      problem(file, workflow.lines.get(`${id}:${hasRuns ? "runs-on" : "uses"}`) ?? line, chain, "Job must have exactly one of runs-on or uses");
+      problem(
+        file,
+        workflow.lines.get(`${id}:${hasRuns ? "runs-on" : "uses"}`) ?? line,
+        chain,
+        "Job must have exactly one of runs-on or uses"
+      );
       return false;
     }
-    if (!hasRuns && Object.keys(raw).some((key) => !["name", "uses", "with", "secrets", "strategy", "needs", "if", "concurrency", "permissions"].includes(key))) {
+    if (!hasRuns && Object.keys(raw).some(
+      (key) => ![
+        "name",
+        "uses",
+        "with",
+        "secrets",
+        "strategy",
+        "needs",
+        "if",
+        "concurrency",
+        "permissions"
+      ].includes(key)
+    )) {
       problem(file, line, chain, "Invalid reusable workflow job field");
       return false;
     }
@@ -8427,22 +8783,42 @@ async function lint(options) {
       return false;
     }
     if (hasRuns && !validRunner(raw["runs-on"])) {
-      problem(file, workflow.lines.get(`${id}:runs-on`) ?? line, chain, "Invalid runs-on declaration");
+      problem(
+        file,
+        workflow.lines.get(`${id}:runs-on`) ?? line,
+        chain,
+        "Invalid runs-on declaration"
+      );
       return false;
     }
     if (raw.with !== void 0) {
       const provided = raw.with;
       if (!(typeof provided === "string" && provided.includes("${{")) && (!record2(provided) || Object.keys(provided).some((key) => !asciiKey(key)) || Object.values(provided).some((value) => !validInput(value)))) {
-        problem(file, workflow.lines.get(`${id}:with`) ?? line, chain, "Invalid reusable workflow inputs");
+        problem(
+          file,
+          workflow.lines.get(`${id}:with`) ?? line,
+          chain,
+          "Invalid reusable workflow inputs"
+        );
         return false;
       }
     }
     if (raw.strategy !== void 0 && !record2(raw.strategy)) {
-      problem(file, workflow.lines.get(`${id}:strategy`) ?? line, chain, "Invalid strategy declaration");
+      problem(
+        file,
+        workflow.lines.get(`${id}:strategy`) ?? line,
+        chain,
+        "Invalid strategy declaration"
+      );
       return false;
     }
     if (record2(raw.strategy) && !validMatrixStructure(raw.strategy.matrix)) {
-      problem(file, workflow.lines.get(`${id}:strategy`) ?? line, chain, "Invalid matrix declaration");
+      problem(
+        file,
+        workflow.lines.get(`${id}:strategy`) ?? line,
+        chain,
+        "Invalid matrix declaration"
+      );
       return false;
     }
     return true;
@@ -8467,7 +8843,12 @@ async function lint(options) {
         try {
           const expansion = expandMatrix(strategy.matrix, inputs, charge);
           if (expansion.status !== "ok") {
-            problem(file, workflow.lines.get(`${id}:strategy`) ?? line, jobChain, expansion.status === "limit" ? "Matrix expansion limit exceeded" : "Invalid matrix declaration");
+            problem(
+              file,
+              workflow.lines.get(`${id}:strategy`) ?? line,
+              jobChain,
+              expansion.status === "limit" ? "Matrix expansion limit exceeded" : "Invalid matrix declaration"
+            );
             continue;
           }
           const rows = expansion.rows;
@@ -8475,12 +8856,25 @@ async function lint(options) {
             const value = raw.with === void 0 ? {} : resolve(raw.with, { inputs, matrix }, false, charge);
             return isPartial(value) || possibleValues(value) ? unresolved : value;
           }) : [];
-          const invalidInputs = providedRows.map((provided) => provided !== unresolved && (!record2(provided) || Object.keys(provided).some((key) => !asciiKey(key)) || Object.values(provided).some((value) => !validInput(value))));
-          if (invalidInputs.some(Boolean)) problem(file, workflow.lines.get(`${id}:with`) ?? line, jobChain, "Invalid reusable workflow inputs");
+          const invalidInputs = providedRows.map(
+            (provided) => provided !== unresolved && (!record2(provided) || Object.keys(provided).some((key) => !asciiKey(key)) || Object.values(provided).some((value) => !validInput(value)))
+          );
+          if (invalidInputs.some(Boolean))
+            problem(
+              file,
+              workflow.lines.get(`${id}:with`) ?? line,
+              jobChain,
+              "Invalid reusable workflow inputs"
+            );
           for (const [rowIndex, matrix] of rows.entries()) {
             if (++work > 1e4) {
               if (!capped) {
-                problem(file, workflow.lines.get(`${id}:${hasRuns ? "runs-on" : "uses"}`) ?? line, jobChain, "Workflow evaluation limit exceeded");
+                problem(
+                  file,
+                  workflow.lines.get(`${id}:${hasRuns ? "runs-on" : "uses"}`) ?? line,
+                  jobChain,
+                  "Workflow evaluation limit exceeded"
+                );
                 capped = true;
               }
               return;
@@ -8490,7 +8884,12 @@ async function lint(options) {
               const declaration = raw["runs-on"];
               const value = resolve(declaration, scope, false, charge);
               if (!validRunner(value)) {
-                problem(file, workflow.lines.get(`${id}:runs-on`) ?? line, jobChain, "Invalid runs-on declaration");
+                problem(
+                  file,
+                  workflow.lines.get(`${id}:runs-on`) ?? line,
+                  jobChain,
+                  "Invalid runs-on declaration"
+                );
                 continue;
               }
               const whollyUnresolved = value === unresolved;
@@ -8499,38 +8898,91 @@ async function lint(options) {
               const at2 = workflow.lines.get(`${id}:runs-on`) ?? line;
               const display = resolved === void 0 ? "undefined" : JSON.stringify(resolved);
               const description = whollyUnresolved ? "runs-on is unresolved" : runner.class === "unknown" ? "runner is unknown" : `${runner.class === "github-hosted" ? "GitHub-hosted" : "self-hosted"} runner in a ${options.visibility} repo`;
-              const finding = { file, line: at2, source: activeSource ?? { file, line: at2 }, reason: hasUnresolved(value) && couldBeAllowed(value, options.visibility, options.classifyOptions) ? "unresolved-runner" : "runner", chain: jobChain, runsOn: resolved, class: runner.class, message: `${jobChain.join(" -> ")} runs on ${display}: ${description}` };
+              const finding = {
+                file,
+                line: at2,
+                source: activeSource ?? { file, line: at2 },
+                reason: hasUnresolved(value) && couldBeAllowed(
+                  value,
+                  options.visibility,
+                  options.classifyOptions
+                ) ? "unresolved-runner" : "runner",
+                chain: jobChain,
+                runsOn: resolved,
+                class: runner.class,
+                message: `${jobChain.join(" -> ")} runs on ${display}: ${description}`
+              };
               add(result.jobs, finding);
-              if (!isClassAllowed(runner.class, options.visibility, "optIn" in runner && !!runner.optIn)) report(finding);
-              if (runner.class === "self-hosted" && runner.unknownLabels.length) add(result.warnings, { ...finding, message: `${jobChain.join(" -> ")} has unknown self-hosted labels: ${runner.unknownLabels.join(", ")}` });
+              if (!isClassAllowed(
+                runner.class,
+                options.visibility,
+                "optIn" in runner && !!runner.optIn
+              ))
+                report(finding);
+              if (runner.class === "self-hosted" && runner.unknownLabels.length)
+                add(result.warnings, {
+                  ...finding,
+                  message: `${jobChain.join(" -> ")} has unknown self-hosted labels: ${runner.unknownLabels.join(", ")}`
+                });
               continue;
             }
             const at = workflow.lines.get(`${id}:uses`) ?? line;
             const uses = raw.uses;
             const provided = providedRows[rowIndex];
-            const local = typeof uses === "string" && /^(?:\.\/|\$\/)\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml$/.test(uses) && !uses.includes("..");
-            const match = typeof uses === "string" ? /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9_.-]+)\/(\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml)@([^@\s]+)$/.exec(uses) : null;
-            if (!local && (!match || match[3].includes("..") || !validRequest({ owner: match[1], repo: match[2], path: match[3], ref: match[4] }))) {
-              problem(file, at, jobChain, "Invalid or unsupported reusable workflow reference");
+            const local = typeof uses === "string" && /^(?:\.\/|\$\/)\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml$/.test(
+              uses
+            ) && !uses.includes("..");
+            const match = typeof uses === "string" ? /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9_.-]+)\/(\.github\/workflows\/[A-Za-z0-9_][A-Za-z0-9_.-]*\.ya?ml)@([^@\s]+)$/.exec(
+              uses
+            ) : null;
+            if (!local && (!match || match[3].includes("..") || !validRequest({
+              owner: match[1],
+              repo: match[2],
+              path: match[3],
+              ref: match[4]
+            }))) {
+              problem(
+                file,
+                at,
+                jobChain,
+                "Invalid or unsupported reusable workflow reference"
+              );
               continue;
             }
             const path = local ? uses.slice(2) : match[3];
-            const target = local ? remote ? { ...remote, path } : void 0 : { owner: match[1], repo: match[2], path, ref: refKey(match[4]) };
+            const target = local ? remote ? { ...remote, path } : void 0 : {
+              owner: match[1],
+              repo: match[2],
+              path,
+              ref: refKey(match[4])
+            };
             const identity = target ? remoteKey(target) : path;
             const displayFile = target ? `${target.owner}/${target.repo}/${target.path}@${target.ref}` : path;
-            const inStack = (key) => stack.some((item) => item.symbolic === key || item.immutable === key);
+            const inStack = (key) => stack.some(
+              (item) => item.symbolic === key || item.immutable === key
+            );
             if (inStack(identity)) {
               problem(file, at, jobChain, "Reusable workflow call cycle");
               continue;
             }
             if (stack.length >= 10) {
-              problem(file, at, jobChain, "Reusable workflow nesting exceeds 10 levels");
+              problem(
+                file,
+                at,
+                jobChain,
+                "Reusable workflow nesting exceeds 10 levels"
+              );
               continue;
             }
             if (invalidInputs[rowIndex]) continue;
             if (target && !remoteFiles.has(identity)) {
               if (remoteFiles.size >= 100) {
-                problem(file, at, jobChain, "Remote workflow file limit exceeded");
+                problem(
+                  file,
+                  at,
+                  jobChain,
+                  "Remote workflow file limit exceeded"
+                );
                 continue;
               }
               remoteFiles.add(identity);
@@ -8538,12 +8990,35 @@ async function lint(options) {
             const loaded = await load(displayFile, target);
             if ("error" in loaded) {
               if (loaded.read) {
-                if (target) problem(file, at, jobChain, loaded.rejected ? `Reusable workflow ${uses} could not be read: unexpected redirect or commit in the answer` : `Reusable workflow ${uses} could not be read${loaded.unavailable ? " (temporarily unavailable)" : "; a token with contents read is needed if it is in a private repo"}`, void 0, "unknown", loaded.rejected ? "remote-rejected" : loaded.unavailable ? "remote-unavailable" : "remote-unreadable");
-                else problem(file, at, jobChain, `Reusable workflow ${uses} could not be read`);
+                if (target)
+                  problem(
+                    file,
+                    at,
+                    jobChain,
+                    loaded.rejected ? `Reusable workflow ${uses} could not be read: unexpected redirect or commit in the answer` : `Reusable workflow ${uses} could not be read${loaded.unavailable ? " (temporarily unavailable)" : "; a token with contents read is needed if it is in a private repo"}`,
+                    void 0,
+                    "unknown",
+                    loaded.rejected ? "remote-rejected" : loaded.unavailable ? "remote-unavailable" : "remote-unreadable"
+                  );
+                else
+                  problem(
+                    file,
+                    at,
+                    jobChain,
+                    `Reusable workflow ${uses} could not be read`
+                  );
               } else {
                 const saved = activeSource;
                 if (target && !saved) activeSource = { file, line: at };
-                problem(displayFile, loaded.line, [...jobChain, uses], loaded.error, void 0, "unknown", loaded.limit ? "remote-limit" : "invalid");
+                problem(
+                  displayFile,
+                  loaded.line,
+                  [...jobChain, uses],
+                  loaded.error,
+                  void 0,
+                  "unknown",
+                  loaded.limit ? "remote-limit" : "invalid"
+                );
                 activeSource = saved;
               }
               continue;
@@ -8562,33 +9037,79 @@ async function lint(options) {
             }
             const events = triggers(callee.data.on);
             if (!events?.includes("workflow_call")) {
-              problem(file, at, jobChain, `Reusable workflow ${uses} does not declare workflow_call`);
+              problem(
+                file,
+                at,
+                jobChain,
+                `Reusable workflow ${uses} does not declare workflow_call`
+              );
               continue;
             }
             const call = record2(callee.data.on) && record2(callee.data.on.workflow_call) ? callee.data.on.workflow_call : {};
-            const suppliedValues = record2(provided) ? provided : Object.fromEntries(Object.keys(record2(call.inputs) ? call.inputs : {}).map((key) => [key, unresolved]));
-            if ([...Object.keys(suppliedValues), ...Object.keys(record2(call.inputs) ? call.inputs : {})].some((key) => !asciiKey(key))) {
-              problem(file, at, jobChain, "Reusable workflow inputs are unresolved or invalid");
+            const suppliedValues = record2(provided) ? provided : Object.fromEntries(
+              Object.keys(record2(call.inputs) ? call.inputs : {}).map(
+                (key) => [key, unresolved]
+              )
+            );
+            if ([
+              ...Object.keys(suppliedValues),
+              ...Object.keys(record2(call.inputs) ? call.inputs : {})
+            ].some((key) => !asciiKey(key))) {
+              problem(
+                file,
+                at,
+                jobChain,
+                "Reusable workflow inputs are unresolved or invalid"
+              );
               continue;
             }
-            const supplied = new Set(Object.keys(suppliedValues).map((key) => key.toLowerCase()));
-            const definitions = record2(call.inputs) ? Object.fromEntries(Object.entries(call.inputs).filter(([key]) => !supplied.has(key.toLowerCase()))) : {};
+            const supplied = new Set(
+              Object.keys(suppliedValues).map((key) => key.toLowerCase())
+            );
+            const definitions = record2(call.inputs) ? Object.fromEntries(
+              Object.entries(call.inputs).filter(
+                ([key]) => !supplied.has(key.toLowerCase())
+              )
+            ) : {};
             const declared = record2(call.inputs) ? call.inputs : {};
-            const normalized = Object.fromEntries(Object.entries(suppliedValues).map(([key, value]) => {
-              const name = Object.keys(declared).find((k) => k.toLowerCase() === key.toLowerCase());
-              const def = name === void 0 ? void 0 : declared[name];
-              return [key, inputValue(record2(def) ? def.type : void 0, value)];
-            }));
+            const normalized = Object.fromEntries(
+              Object.entries(suppliedValues).map(([key, value]) => {
+                const name = Object.keys(declared).find(
+                  (k) => k.toLowerCase() === key.toLowerCase()
+                );
+                const def = name === void 0 ? void 0 : declared[name];
+                return [
+                  key,
+                  inputValue(record2(def) ? def.type : void 0, value)
+                ];
+              })
+            );
             const savedSource = activeSource;
             if (target && !activeSource) activeSource = { file, line: at };
             try {
-              await visit2(displayFile, callee, { ...defaults(definitions), ...normalized }, [...jobChain, uses], [...stack, { symbolic: identity, immutable: immutableIdentity }], void 0, immutableTarget);
+              await visit2(
+                displayFile,
+                callee,
+                { ...defaults(definitions), ...normalized },
+                [...jobChain, uses],
+                [
+                  ...stack,
+                  { symbolic: identity, immutable: immutableIdentity }
+                ],
+                void 0,
+                immutableTarget
+              );
             } finally {
               activeSource = savedSource;
             }
           }
         } catch {
-          problem(file, workflow.lines.get(`${id}:${hasRuns ? "runs-on" : "uses"}`) ?? line, jobChain, "Workflow evaluation limit exceeded or invalid data");
+          problem(
+            file,
+            workflow.lines.get(`${id}:${hasRuns ? "runs-on" : "uses"}`) ?? line,
+            jobChain,
+            "Workflow evaluation limit exceeded or invalid data"
+          );
         }
       }
     } finally {
@@ -8603,12 +9124,25 @@ async function lint(options) {
     }
     const workflow = loaded.workflow;
     const pinLines = /* @__PURE__ */ new Set();
-    if (options.requireShaPins !== "off") for (const pin of workflow.pins) {
-      if (pinLines.has(pin.line)) continue;
-      pinLines.add(pin.line);
-      const finding = { file, line: pin.line, source: { file, line: pin.line }, reason: "sha-pin", chain: [], runsOn: void 0, class: "unknown", message: `Remote uses ${pin.uses} is not pinned to a full SHA` };
-      add(options.requireShaPins === "error" ? result.violations : result.warnings, finding);
-    }
+    if (options.requireShaPins !== "off")
+      for (const pin of workflow.pins) {
+        if (pinLines.has(pin.line)) continue;
+        pinLines.add(pin.line);
+        const finding = {
+          file,
+          line: pin.line,
+          source: { file, line: pin.line },
+          reason: "sha-pin",
+          chain: [],
+          runsOn: void 0,
+          class: "unknown",
+          message: `Remote uses ${pin.uses} is not pinned to a full SHA`
+        };
+        add(
+          options.requireShaPins === "error" ? result.violations : result.warnings,
+          finding
+        );
+      }
     const events = triggers(workflow.data.on);
     if (!events) {
       problem(file, 1, [], "Workflow has missing or invalid on");
@@ -8624,26 +9158,68 @@ async function lint(options) {
       }
     }
     const inputValues = /* @__PURE__ */ new Map();
-    if (events.includes("workflow_dispatch")) for (const [id, job] of Object.entries(workflow.data.jobs)) {
-      let variants;
-      try {
-        variants = contexts(workflow.data.on, events, file, workflow, id, job, inputValues);
-      } catch {
-        problem(file, workflow.lines.get(id) ?? 1, [`job "${id}"`], "Workflow evaluation limit exceeded or invalid data");
-        continue;
+    if (events.includes("workflow_dispatch"))
+      for (const [id, job] of Object.entries(workflow.data.jobs)) {
+        let variants;
+        try {
+          variants = contexts(
+            workflow.data.on,
+            events,
+            file,
+            workflow,
+            id,
+            job,
+            inputValues
+          );
+        } catch {
+          problem(
+            file,
+            workflow.lines.get(id) ?? 1,
+            [`job "${id}"`],
+            "Workflow evaluation limit exceeded or invalid data"
+          );
+          continue;
+        }
+        for (const context of variants)
+          await visit2(
+            file,
+            workflow,
+            context,
+            [],
+            [{ symbolic: file, immutable: file }],
+            id
+          );
       }
-      for (const context of variants) await visit2(file, workflow, context, [], [{ symbolic: file, immutable: file }], id);
-    }
     if (events.some((e) => e !== "workflow_call" && e !== "workflow_dispatch")) {
       try {
-        await visit2(file, workflow, {}, [], [{ symbolic: file, immutable: file }]);
+        await visit2(
+          file,
+          workflow,
+          {},
+          [],
+          [{ symbolic: file, immutable: file }]
+        );
       } catch {
-        problem(file, 1, [], "Workflow contains invalid or excessively complex data");
+        problem(
+          file,
+          1,
+          [],
+          "Workflow contains invalid or excessively complex data"
+        );
       }
     }
   }
   for (const entry of exceptions.filter((e) => !e.matched)) {
-    const finding = { file: entry.file, line: 1, source: { file: entry.file, line: 1 }, reason: "stale-exception", chain: [], runsOn: void 0, class: "unknown", message: `Unused allowUnresolved entry: ${entry.entry}` };
+    const finding = {
+      file: entry.file,
+      line: 1,
+      source: { file: entry.file, line: 1 },
+      reason: "stale-exception",
+      chain: [],
+      runsOn: void 0,
+      class: "unknown",
+      message: `Unused allowUnresolved entry: ${entry.entry}`
+    };
     add(result.warnings, finding);
   }
   return result;
@@ -8653,7 +9229,10 @@ async function lint(options) {
 function checkRuntime(environment, visibility) {
   const runnerClass = environment === "self-hosted" || environment === "github-hosted" ? environment : "unknown";
   const allowed = isClassAllowed(runnerClass, visibility);
-  return { allowed, message: `Repository visibility ${visibility}; runner environment ${String(environment)}: ${allowed ? "allowed" : "denied"}.` };
+  return {
+    allowed,
+    message: `Repository visibility ${visibility}; runner environment ${String(environment)}: ${allowed ? "allowed" : "denied"}.`
+  };
 }
 
 // packages/runner-policy/src/visibility.ts
@@ -8661,23 +9240,29 @@ function readVisibility(value) {
   if (value === null || typeof value !== "object") return void 0;
   const record3 = value;
   if (record3.visibility != null) {
-    if (record3.visibility !== "public" && record3.visibility !== "private" && record3.visibility !== "internal") return void 0;
-    if (typeof record3.private === "boolean" && record3.private !== (record3.visibility !== "public")) return void 0;
+    if (record3.visibility !== "public" && record3.visibility !== "private" && record3.visibility !== "internal")
+      return void 0;
+    if (typeof record3.private === "boolean" && record3.private !== (record3.visibility !== "public"))
+      return void 0;
     return record3.visibility;
   }
-  if (typeof record3.private === "boolean") return record3.private ? "private" : "public";
+  if (typeof record3.private === "boolean")
+    return record3.private ? "private" : "public";
   return void 0;
 }
 var VisibilityContradiction = class extends Error {
   constructor(mode, visibility) {
-    super(`mode: ${mode} contradicts this repository's visibility (${visibility})`);
+    super(
+      `mode: ${mode} contradicts this repository's visibility (${visibility})`
+    );
     this.visibility = visibility;
   }
   visibility;
 };
 async function resolveVisibility(eventPayload, apiFetcher, options = {}) {
   const mode = options.mode || "auto";
-  if (!["auto", "private", "public"].includes(mode)) throw new Error(`Invalid mode input: ${mode}`);
+  if (!["auto", "private", "public"].includes(mode))
+    throw new Error(`Invalid mode input: ${mode}`);
   const repository = eventPayload !== null && typeof eventPayload === "object" ? eventPayload.repository : void 0;
   let visibility = readVisibility(repository);
   let source = "event";
@@ -8696,8 +9281,12 @@ async function resolveVisibility(eventPayload, apiFetcher, options = {}) {
     }
     return { visibility, source };
   }
-  if (mode === "private" || mode === "public") return { visibility: mode, source: "mode" };
-  throw new Error("Unable to determine repository visibility; set the `mode` input.", { cause });
+  if (mode === "private" || mode === "public")
+    return { visibility: mode, source: "mode" };
+  throw new Error(
+    "Unable to determine repository visibility; set the `mode` input.",
+    { cause }
+  );
 }
 
 // packages/runner-policy/src/action/config.ts
@@ -8712,16 +9301,19 @@ function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 function readInputs(env, event) {
-  if (!isRecord(event)) throw new Error("GITHUB_EVENT_PATH must contain a JSON object");
+  if (!isRecord(event))
+    throw new Error("GITHUB_EVENT_PATH must contain a JSON object");
   const repoParts = env.GITHUB_REPOSITORY?.split("/");
   const [owner, repo] = repoParts ?? [];
   if (repoParts?.length !== 2 || !owner || !repo || !validRequest({ owner, repo, path: "metadata", ref: "main" })) {
     throw new Error("Missing or malformed GITHUB_REPOSITORY");
   }
   const sha = env.GITHUB_SHA;
-  if (!sha || !isCommit(sha)) throw new Error("Missing or malformed GITHUB_SHA");
+  if (!sha || !isCommit(sha))
+    throw new Error("Missing or malformed GITHUB_SHA");
   const eventName = env.GITHUB_EVENT_NAME;
-  if (!eventName || !/^[a-z][a-z0-9_]*$/.test(eventName)) throw new Error("Missing or malformed GITHUB_EVENT_NAME");
+  if (!eventName || !/^[a-z][a-z0-9_]*$/.test(eventName))
+    throw new Error("Missing or malformed GITHUB_EVENT_NAME");
   const apiUrl = env.GITHUB_API_URL;
   if (!apiUrl) throw new Error("Missing GITHUB_API_URL");
   const environment = env.RUNNER_ENVIRONMENT;
@@ -8731,16 +9323,30 @@ function readInputs(env, event) {
     throw new Error(`Invalid mode input: ${mode}`);
   }
   const pins = (env["INPUT_REQUIRE-SHA-PINS"] ?? "").trim();
-  if (pins && !isPinLevel(pins)) throw new Error(`Invalid require-sha-pins input: ${pins}`);
+  if (pins && !isPinLevel(pins))
+    throw new Error(`Invalid require-sha-pins input: ${pins}`);
   const repository = isRecord(event.repository) ? event.repository : {};
   const pinInput = isPinLevel(pins) ? pins : void 0;
-  return { owner, repo, sha, eventName, event, repository, apiUrl, environment, mode, pins: pinInput };
+  return {
+    owner,
+    repo,
+    sha,
+    eventName,
+    event,
+    repository,
+    apiUrl,
+    environment,
+    mode,
+    pins: pinInput
+  };
 }
 
 // packages/runner-policy/src/action/config.ts
 function list(key, value) {
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string" && item.trim())) {
-    throw new Error(`Invalid config key ${key}: expected a list of nonempty strings`);
+    throw new Error(
+      `Invalid config key ${key}: expected a list of nonempty strings`
+    );
   }
   return value;
 }
@@ -8751,31 +9357,54 @@ function parseConfig(text) {
   const issue = doc.errors[0] ?? doc.warnings[0];
   if (issue) throw new Error(`Invalid runner-policy config: ${issue.message}`);
   (0, import_yaml3.visit)(doc, (_key, node) => {
-    if ((0, import_yaml3.isNode)(node) && node.tag && !["tag:yaml.org,2002:str", "tag:yaml.org,2002:null", "tag:yaml.org,2002:bool", "tag:yaml.org,2002:int", "tag:yaml.org,2002:float", "tag:yaml.org,2002:map", "tag:yaml.org,2002:seq"].includes(node.tag)) {
-      throw new Error(`Invalid runner-policy config: unsupported YAML tag ${node.tag}`);
+    if ((0, import_yaml3.isNode)(node) && node.tag && ![
+      "tag:yaml.org,2002:str",
+      "tag:yaml.org,2002:null",
+      "tag:yaml.org,2002:bool",
+      "tag:yaml.org,2002:int",
+      "tag:yaml.org,2002:float",
+      "tag:yaml.org,2002:map",
+      "tag:yaml.org,2002:seq"
+    ].includes(node.tag)) {
+      throw new Error(
+        `Invalid runner-policy config: unsupported YAML tag ${node.tag}`
+      );
     }
   });
   if (doc.contents === null) return config;
-  if (!(0, import_yaml3.isMap)(doc.contents)) throw new Error("runner-policy config must be a mapping");
+  if (!(0, import_yaml3.isMap)(doc.contents))
+    throw new Error("runner-policy config must be a mapping");
   const invalid = validateYaml(doc.contents, (alias) => alias.resolve(doc));
-  if (invalid) throw new Error(`Invalid runner-policy config: ${invalid.message}`);
+  if (invalid)
+    throw new Error(`Invalid runner-policy config: ${invalid.message}`);
   const value = doc.toJS();
   for (const [key, item] of Object.entries(value)) {
     switch (key) {
       case "require-sha-pins":
-        if (!isPinLevel(item)) throw new Error(`Invalid config key ${key}: expected off, warn, or error`);
+        if (!isPinLevel(item))
+          throw new Error(
+            `Invalid config key ${key}: expected off, warn, or error`
+          );
         config.pins = item;
         break;
       case "hosted-labels":
         config.hostedLabels = list(key, item);
-        if (config.hostedLabels.some((entry) => entry.trim().toLowerCase() === "self-hosted")) {
+        if (config.hostedLabels.some(
+          (entry) => entry.trim().toLowerCase() === "self-hosted"
+        )) {
           throw new Error("Invalid hosted-labels entry: self-hosted");
         }
         break;
       case "overflow-labels":
         config.overflowLabels = list(key, item);
-        if (config.overflowLabels.some((entry) => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === "*")) {
-          throw new Error("Invalid overflow-labels entry: " + config.overflowLabels.find((entry) => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === "*"));
+        if (config.overflowLabels.some(
+          (entry) => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === "*"
+        )) {
+          throw new Error(
+            "Invalid overflow-labels entry: " + config.overflowLabels.find(
+              (entry) => /^\*?self-hosted/i.test(entry.trim()) || entry.trim() === "*"
+            )
+          );
         }
         break;
       case "known-labels":
@@ -8806,10 +9435,16 @@ async function baseRef({ eventName, event }, github) {
     const validBranch = (branch2) => typeof branch2 === "string" && validRef(branch2);
     const metadata = await github.getMetadata().catch(() => void 0);
     const branch = metadata ? metadata.default_branch : isRecord(event.repository) ? event.repository.default_branch : void 0;
-    if (!validBranch(branch)) throw new Error("Unable to determine the default branch for runner-policy config");
+    if (!validBranch(branch))
+      throw new Error(
+        "Unable to determine the default branch for runner-policy config"
+      );
     return github.resolvePolicyCommit(`heads/${encodeURIComponent(branch)}`);
   }
-  if (typeof sha !== "string" || !isCommit(sha)) throw new Error("Missing or invalid trusted base commit SHA for runner-policy config");
+  if (typeof sha !== "string" || !isCommit(sha))
+    throw new Error(
+      "Missing or invalid trusted base commit SHA for runner-policy config"
+    );
   return github.resolvePolicyCommit(sha, sha);
 }
 async function loadConfig(inputs, github, log) {
@@ -8819,14 +9454,21 @@ async function loadConfig(inputs, github, log) {
   const pins = inputs.pins;
   if (pins) {
     if (pinLevels.indexOf(pins) < pinLevels.indexOf(config.pins)) {
-      log("::notice::The require-sha-pins input cannot loosen the base policy and was ignored.");
+      log(
+        "::notice::The require-sha-pins input cannot loosen the base policy and was ignored."
+      );
     } else {
       config.pins = pins;
     }
   }
-  const head = await github.readConfig(inputs.sha).then((text) => ({ text }), () => void 0);
+  const head = await github.readConfig(inputs.sha).then(
+    (text) => ({ text }),
+    () => void 0
+  );
   if (head && head.text !== base) {
-    log("::notice::Changes to .github/runner-policy.yml take effect after they are merged.");
+    log(
+      "::notice::Changes to .github/runner-policy.yml take effect after they are merged."
+    );
   }
   return config;
 }
@@ -8834,7 +9476,10 @@ async function loadConfig(inputs, github, log) {
 // packages/runner-policy/src/github-reader.ts
 function createGitHubReader(options = {}) {
   const base = new URL(options.apiUrl ?? "https://api.github.com");
-  if (base.username || base.password || base.search || base.hash || base.protocol !== "https:" && !(options.apiUrl && base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname))) throw new Error("GitHub API URL must use HTTPS (HTTP is allowed for localhost)");
+  if (base.username || base.password || base.search || base.hash || base.protocol !== "https:" && !(options.apiUrl && base.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(base.hostname)))
+    throw new Error(
+      "GitHub API URL must use HTTPS (HTTP is allowed for localhost)"
+    );
   const prefix = base.pathname.replace(/\/$/, "");
   const fetcher = options.fetch ?? globalThis.fetch;
   let active = 0;
@@ -8869,13 +9514,23 @@ function createGitHubReader(options = {}) {
     let url = new URL(base);
     url.pathname = `${prefix}${path}`;
     url.search = query;
-    const suffix = path.replace(/^\/(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)/, "");
+    const suffix = path.replace(
+      /^\/(?:repos\/[^/]+\/[^/]+|repositories\/[0-9]+)/,
+      ""
+    );
     const invalidRedirect = { status: "rejected" };
     for (let redirects = 0; redirects < 2; redirects++) {
       if (url.origin !== base.origin) return invalidRedirect;
-      const headers = { Accept: accept, "X-GitHub-Api-Version": "2022-11-28" };
+      const headers = {
+        Accept: accept,
+        "X-GitHub-Api-Version": "2022-11-28"
+      };
       if (options.token) headers.Authorization = `Bearer ${options.token}`;
-      const response = await fetcher(url, { headers, redirect: "manual", signal });
+      const response = await fetcher(url, {
+        headers,
+        redirect: "manual",
+        signal
+      });
       if (signal.aborted) {
         await cancel(response.body, signal);
         return { status: "unavailable" };
@@ -8890,9 +9545,12 @@ function createGitHubReader(options = {}) {
         } catch {
           return invalidRedirect;
         }
-        const expected = new RegExp(`^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/repositories/([0-9]+)${suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+        const expected = new RegExp(
+          `^${prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/repositories/([0-9]+)${suffix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`
+        );
         const match = expected.exec(next.pathname);
-        if (next.origin !== base.origin || next.username || next.password || next.hash || !match || next.search !== query) return invalidRedirect;
+        if (next.origin !== base.origin || next.username || next.password || next.hash || !match || next.search !== query)
+          return invalidRedirect;
         const id = match[1];
         if (repository) {
           const pinned = repository.ids.get(repository.key);
@@ -8925,14 +9583,18 @@ function createGitHubReader(options = {}) {
           await cancel(response.body, signal);
         }
         const text = chunks2.map((chunk) => new TextDecoder().decode(chunk)).join("");
-        if (signal.aborted || /rate limit|abuse detection/i.test(text)) return { status: "unavailable" };
+        if (signal.aborted || /rate limit|abuse detection/i.test(text))
+          return { status: "unavailable" };
       }
       if (!response.ok || !response.body || Number(response.headers.get("content-length")) > 2e6) {
         await cancel(response.body, signal);
-        if (response.status === 429 || response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after"))) return { status: "unavailable" };
-        if (tagLookup && [404, 422].includes(response.status)) return { status: "try-heads" };
+        if (response.status === 429 || response.status === 403 && (response.headers.get("x-ratelimit-remaining") === "0" || response.headers.has("retry-after")))
+          return { status: "unavailable" };
+        if (tagLookup && [404, 422].includes(response.status))
+          return { status: "try-heads" };
         const refused = strict ? response.status === 404 : [400, 401, 403, 404, 410, 422, 451].includes(response.status);
-        if (!response.ok && !refused || response.ok && !response.body || strict && response.ok) return { status: "unavailable" };
+        if (!response.ok && !refused || response.ok && !response.body || strict && response.ok)
+          return { status: "unavailable" };
         if (!response.ok || !response.body) return { status: "not-found" };
         return { status: "too-large" };
       }
@@ -8966,7 +9628,11 @@ function createGitHubReader(options = {}) {
         bytes.set(chunk, offset);
         offset += chunk.length;
       }
-      return { status: "found", text: new TextDecoder().decode(bytes), repositoryId: repository && repository.ids.get(repository.key) };
+      return {
+        status: "found",
+        text: new TextDecoder().decode(bytes),
+        repositoryId: repository && repository.ids.get(repository.key)
+      };
     }
     return invalidRedirect;
   }
@@ -8991,8 +9657,22 @@ function createGitHubReader(options = {}) {
             if (!pending) {
               pending = (async () => {
                 const encoded = encodeURIComponent(request.ref);
-                const tag = await read(`${repo()}/commits/tags/${encoded}`, "", "application/vnd.github.sha", controller.signal, true, repository);
-                const resolved2 = tag.status === "try-heads" ? await read(`${repo()}/commits/heads/${encoded}`, "", "application/vnd.github.sha", controller.signal, false, repository) : tag;
+                const tag = await read(
+                  `${repo()}/commits/tags/${encoded}`,
+                  "",
+                  "application/vnd.github.sha",
+                  controller.signal,
+                  true,
+                  repository
+                );
+                const resolved2 = tag.status === "try-heads" ? await read(
+                  `${repo()}/commits/heads/${encoded}`,
+                  "",
+                  "application/vnd.github.sha",
+                  controller.signal,
+                  false,
+                  repository
+                ) : tag;
                 return resolved2.status === "try-heads" ? { status: "not-found" } : resolved2;
               })();
               commits.set(key, pending);
@@ -9005,18 +9685,28 @@ function createGitHubReader(options = {}) {
           const contentKey = `${request.owner.toLowerCase()}/${request.repo.toLowerCase()}/${request.path}@${commit}`;
           let pendingContent = contents.get(contentKey);
           if (!pendingContent) {
-            pendingContent = read(`${repo()}/contents/${request.path.split("/").map(encodeURIComponent).join("/")}`, `?ref=${encodeURIComponent(commit)}`, "application/vnd.github.raw+json", controller.signal, false, repository);
+            pendingContent = read(
+              `${repo()}/contents/${request.path.split("/").map(encodeURIComponent).join("/")}`,
+              `?ref=${encodeURIComponent(commit)}`,
+              "application/vnd.github.raw+json",
+              controller.signal,
+              false,
+              repository
+            );
             contents.set(contentKey, pendingContent);
           }
           const content = await pendingContent;
           return content.status === "found" ? { status: "found", text: content.text, commit } : content.status === "try-heads" ? { status: "not-found" } : content;
         };
-        return await Promise.race([operation(), new Promise((resolve2) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            resolve2({ status: "unavailable" });
-          }, options.timeoutMs ?? 1e4);
-        })]);
+        return await Promise.race([
+          operation(),
+          new Promise((resolve2) => {
+            timer = setTimeout(() => {
+              controller.abort();
+              resolve2({ status: "unavailable" });
+            }, options.timeoutMs ?? 1e4);
+          })
+        ]);
       } catch {
         return { status: "unavailable" };
       } finally {
@@ -9031,13 +9721,24 @@ function createGitHubReader(options = {}) {
     const controller = new AbortController();
     let timer;
     try {
-      const operation = read(path, query, accept, controller.signal, false, void 0, true);
-      const result = await Promise.race([operation, new Promise((resolve2) => {
-        timer = setTimeout(() => {
-          controller.abort();
-          resolve2({ status: "unavailable" });
-        }, options.timeoutMs ?? 1e4);
-      })]);
+      const operation = read(
+        path,
+        query,
+        accept,
+        controller.signal,
+        false,
+        void 0,
+        true
+      );
+      const result = await Promise.race([
+        operation,
+        new Promise((resolve2) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve2({ status: "unavailable" });
+          }, options.timeoutMs ?? 1e4);
+        })
+      ]);
       return result.status === "try-heads" ? { status: "not-found" } : result;
     } catch {
       return { status: "unavailable" };
@@ -9058,10 +9759,17 @@ function createRepositoryAccess(inputs, token, fetcher) {
   const repoPath = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   const query = (ref) => `?ref=${encodeURIComponent(ref)}`;
   const request = (path, ref) => reader.request(repoPath + path, ref ? query(ref) : "");
-  const requestCommit = (ref) => reader.request(`${repoPath}/commits/${ref}`, "", "application/vnd.github.sha");
+  const requestCommit = (ref) => reader.request(
+    `${repoPath}/commits/${ref}`,
+    "",
+    "application/vnd.github.sha"
+  );
   async function resolveCommit(ref, label, expected) {
     const response = await requestCommit(ref);
-    if (response.status !== "found") throw new Error(`The ${label} could not be read; the token needs contents: read`);
+    if (response.status !== "found")
+      throw new Error(
+        `The ${label} could not be read; the token needs contents: read`
+      );
     const commit = response.text.trim().toLowerCase();
     if (!isCommit(commit) || expected && commit !== expected.toLowerCase()) {
       throw new Error(`Invalid ${label} response`);
@@ -9070,7 +9778,8 @@ function createRepositoryAccess(inputs, token, fetcher) {
   }
   async function readMetadata() {
     const response = await request("");
-    if (response.status !== "found") throw new Error("Repository metadata could not be read");
+    if (response.status !== "found")
+      throw new Error("Repository metadata could not be read");
     const data2 = JSON.parse(response.text);
     if (!isRecord(data2)) throw new Error("Invalid repository metadata");
     return data2;
@@ -9082,14 +9791,16 @@ function createRepositoryAccess(inputs, token, fetcher) {
     async readConfig(ref) {
       const response = await request(configPath, ref);
       if (response.status === "not-found") return void 0;
-      if (response.status !== "found") throw new Error("Unable to read runner-policy config");
+      if (response.status !== "found")
+        throw new Error("Unable to read runner-policy config");
       const data2 = JSON.parse(response.text);
       if (!isRecord(data2) || data2.encoding !== "base64" || typeof data2.content !== "string") {
         throw new Error("Invalid runner-policy config response");
       }
       const encoded = data2.content.replace(/[\r\n]/g, "");
       const bytes = Buffer.from(encoded, "base64");
-      if (bytes.toString("base64") !== encoded) throw new Error("Invalid runner-policy config base64 content");
+      if (bytes.toString("base64") !== encoded)
+        throw new Error("Invalid runner-policy config base64 content");
       return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     },
     async listWorkflows() {
@@ -9098,7 +9809,10 @@ function createRepositoryAccess(inputs, token, fetcher) {
         await resolveCommit(sha, "commit under test", sha);
         return [];
       }
-      if (response.status !== "found") throw new Error("Workflow directory could not be read; the token needs contents: read");
+      if (response.status !== "found")
+        throw new Error(
+          "Workflow directory could not be read; the token needs contents: read"
+        );
       return workflowFiles(JSON.parse(response.text));
     },
     async readWorkflow(path) {
@@ -9109,8 +9823,10 @@ function createRepositoryAccess(inputs, token, fetcher) {
   };
 }
 function workflowFiles(listing) {
-  if (!Array.isArray(listing)) throw new Error("Invalid workflow directory listing");
-  if (listing.length >= 1e3) throw new Error("Workflow directory listing reached the 1000 entry limit");
+  if (!Array.isArray(listing))
+    throw new Error("Invalid workflow directory listing");
+  if (listing.length >= 1e3)
+    throw new Error("Workflow directory listing reached the 1000 entry limit");
   const files = [];
   for (const entry of listing) {
     if (!isRecord(entry) || typeof entry.name !== "string" || typeof entry.type !== "string") {
@@ -9132,24 +9848,40 @@ async function run(deps) {
   try {
     const inputs = readInputs(deps.env, deps.event);
     const github = createRepositoryAccess(inputs, token, deps.fetch);
-    visibility = await resolveVisibility(inputs.event, github.getMetadata, { mode: inputs.mode });
+    visibility = await resolveVisibility(inputs.event, github.getMetadata, {
+      mode: inputs.mode
+    });
     deps.output("visibility", visibility.visibility);
     if (visibility.source === "mode") {
-      log("::warning::Repository visibility could not be verified; using mode input.");
+      log(
+        "::warning::Repository visibility could not be verified; using mode input."
+      );
     }
     runtime = checkRuntime(inputs.environment, visibility.visibility);
-    if (!runtime.allowed) log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
+    if (!runtime.allowed)
+      log(`::error::${escapeCommand(redactToken(runtime.message, token))}`);
     const config = await loadConfig(inputs, github, log);
     const entryFiles = await github.listWorkflows();
-    const workflows = new Map(await Promise.all(entryFiles.map(
-      async (file) => [file, await github.readWorkflow(file).catch(() => void 0)]
-    )));
+    const workflows = new Map(
+      await Promise.all(
+        entryFiles.map(
+          async (file) => [
+            file,
+            await github.readWorkflow(file).catch(() => void 0)
+          ]
+        )
+      )
+    );
     const result = await lint({
       visibility: visibility.visibility,
       entryFiles,
       readFile: (file) => workflows.has(file) ? Promise.resolve(workflows.get(file)) : github.readWorkflow(file),
       readRemote: github.reader,
-      classifyOptions: { hostedLabels: config.hostedLabels, knownLabels: config.knownLabels, overflowLabels: config.overflowLabels },
+      classifyOptions: {
+        hostedLabels: config.hostedLabels,
+        knownLabels: config.knownLabels,
+        overflowLabels: config.overflowLabels
+      },
       allowUnresolved: config.allowUnresolved,
       requireShaPins: config.pins,
       unavailable: "error"
@@ -9157,7 +9889,8 @@ async function run(deps) {
     publish({ ...deps, log }, visibility, runtime, result, token);
     return runtime.allowed && result.violations.length === 0 ? 0 : 1;
   } catch (error) {
-    if (error instanceof VisibilityContradiction) deps.output("visibility", error.visibility);
+    if (error instanceof VisibilityContradiction)
+      deps.output("visibility", error.visibility);
     const message = error instanceof Error ? error.message : "Unknown error";
     if (visibility && runtime) {
       deps.output("report", errorReport(visibility, runtime, message, token));
@@ -9176,11 +9909,14 @@ async function readEvent(path) {
   let size = 0;
   try {
     for (; ; ) {
-      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, eventLimit + 1 - size));
+      const chunk = Buffer.allocUnsafe(
+        Math.min(64 * 1024, eventLimit + 1 - size)
+      );
       const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
       if (!bytesRead) break;
       size += bytesRead;
-      if (size > eventLimit) throw new Error("Oversized GITHUB_EVENT_PATH payload");
+      if (size > eventLimit)
+        throw new Error("Oversized GITHUB_EVENT_PATH payload");
       chunks.push(chunk.subarray(0, bytesRead));
     }
   } finally {
@@ -9188,7 +9924,11 @@ async function readEvent(path) {
   }
   const buffer = Buffer.concat(chunks, size);
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, size)));
+    return JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(
+        buffer.subarray(0, size)
+      )
+    );
   } catch {
     throw new Error("Malformed JSON in GITHUB_EVENT_PATH");
   }

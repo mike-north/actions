@@ -22,8 +22,12 @@ function normalizeRunner(name, raw) {
     }
   }
   const labels = Array.isArray(value) ? value : [value];
-  if (labels.length === 0 || !labels.every((label) => typeof label === "string" && label.trim() && !/[\r\n]/.test(label))) {
-    throw new Error(`Input ${name} must be a label or a nonempty array of labels`);
+  if (labels.length === 0 || !labels.every(
+    (label) => typeof label === "string" && label.trim() && !/[\r\n]/.test(label)
+  )) {
+    throw new Error(
+      `Input ${name} must be a label or a nonempty array of labels`
+    );
   }
   return JSON.stringify(value);
 }
@@ -31,17 +35,32 @@ var blank = (value) => !value || !value.trim();
 function chooseRunners(input2) {
   const flag = (input2.overflowActive ?? "").trim().toLowerCase();
   if (flag !== "" && flag !== "true" && flag !== "false") {
-    throw new Error(`Input overflow-active must be true, false, or empty: ${input2.overflowActive}`);
+    throw new Error(
+      `Input overflow-active must be true, false, or empty: ${input2.overflowActive}`
+    );
   }
   const pick = (size) => {
     const cap = size === "light" ? "Light" : "Heavy";
     const override = input2[`${size}Override`];
-    if (!blank(override)) return [normalizeRunner(`${size}-override`, override), "override"];
+    if (!blank(override))
+      return [normalizeRunner(`${size}-override`, override), "override"];
     if (flag === "true") {
-      return [normalizeRunner(`overflow-${size}`, input2[`overflow${cap}`] || defaults[`overflow${cap}`]), "overflow"];
+      return [
+        normalizeRunner(
+          `overflow-${size}`,
+          input2[`overflow${cap}`] || defaults[`overflow${cap}`]
+        ),
+        "overflow"
+      ];
     }
     if (flag === "false" || blank(input2.fallback)) {
-      return [normalizeRunner(`hosted-${size}`, input2[`hosted${cap}`] || defaults[`hosted${cap}`]), "hosted"];
+      return [
+        normalizeRunner(
+          `hosted-${size}`,
+          input2[`hosted${cap}`] || defaults[`hosted${cap}`]
+        ),
+        "hosted"
+      ];
     }
     return [normalizeRunner("fallback", input2.fallback), "fallback"];
   };
@@ -77,6 +96,8 @@ try {
   console.log(`light: ${chosen.light} (${chosen.source.light})`);
   console.log(`heavy: ${chosen.heavy} (${chosen.source.heavy})`);
 } catch (error) {
-  console.log(`::error::${(error instanceof Error ? error.message : "Unknown error").replace(/[\r\n%]/g, " ")}`);
+  console.log(
+    `::error::${(error instanceof Error ? error.message : "Unknown error").replace(/[\r\n%]/g, " ")}`
+  );
   process.exitCode = 1;
 }

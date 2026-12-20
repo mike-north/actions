@@ -11,7 +11,7 @@ inputs:
     description: Lowest pattern confidence to use (low, medium, or high)
     default: high
   transient-check:
-    description: "Set to true to also warn about transient content (task lists, dated status) using a model. Sends skill Markdown to the Anthropic API. Off by default"
+    description: 'Set to true to also warn about transient content (task lists, dated status) using a model. Sends skill Markdown to the Anthropic API. Off by default'
     default: 'false'
   anthropic-api-key:
     description: API key for the transient check. Pass it from a secret. Unused unless transient-check is true
