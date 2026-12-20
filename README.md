@@ -85,13 +85,13 @@ Sets the organization variable `CI_OVERFLOW_ACTIVE` to `true` once this month's 
 
 Not yet verified against a real billing account: the enterprise-level endpoint (`/enterprises/{ent}/settings/billing/usage`) is not used, only the organization one; whether `grossQuantity` already includes runner-size multipliers; and whether included minutes appear as discount lines. Run the workflow with `dry-run` and read the log before relying on it.
 
-## setup-ts-monorepo
+## ci-setup-ts-monorepo
 
-Set up pnpm from `packageManager`, Node.js, and caches before installing dependencies:
+A CI setup step in the style of `actions/setup-node`: it sets up pnpm from `packageManager`, Node.js, and caches before installing dependencies in a workflow. It does not create or scaffold a monorepo. Formerly `setup-ts-monorepo`; the old path now holds only a stub that fails with a pointer to the new name. Workflows pinned to an earlier commit SHA keep working, since that commit still has the old path; when you bump the pin, change the path to `ci-setup-ts-monorepo` too.
 
 ```yaml
 - uses: actions/checkout@v4
-- uses: mike-north/actions/setup-ts-monorepo@<40-char sha> # vX.Y.Z
+- uses: mike-north/actions/ci-setup-ts-monorepo@<40-char sha> # vX.Y.Z
   with:
     cache-key-prefix: node-22
 ```
