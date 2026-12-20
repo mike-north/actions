@@ -22,25 +22,28 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v4
-      with:
-        node-version: '24'
-    - name: Run mike-north-tools skill-audit
+    - name: Audit skills
       shell: bash
+      # Inputs reach the script only through env, never interpolated into it.
       env:
         INPUT_PATH: ${{ inputs.path }}
         INPUT_PATTERNS_REF: ${{ inputs.patterns-ref }}
         INPUT_MIN_CONFIDENCE: ${{ inputs.min-confidence }}
-        INPUT_TRANSIENT: ${{ inputs.transient-check }}
-        INPUT_MODEL: ${{ inputs.transient-model }}
-        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        INPUT_TRANSIENT_CHECK: ${{ inputs.transient-check }}
+        INPUT_TRANSIENT_MODEL: ${{ inputs.transient-model }}
+        INPUT_ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        # Run the version pinned here, not a copy the scanned repo installs.
+        MIKE_NORTH_TOOLS_NO_LOCAL: '1'
       run: |
-        args=(skill-audit "$INPUT_PATH" --min-confidence "$INPUT_MIN_CONFIDENCE" --format github)
+        args=(skill-audit "$INPUT_PATH"
+          --min-confidence "$INPUT_MIN_CONFIDENCE"
+          --format github)
         if [ -n "$INPUT_PATTERNS_REF" ]; then
           args+=(--patterns-ref "$INPUT_PATTERNS_REF")
         fi
-        if [ "$INPUT_TRANSIENT" = "true" ]; then
-          args+=(--transient --transient-model "$INPUT_MODEL")
+        if [ "$INPUT_TRANSIENT_CHECK" = "true" ]; then
+          export ANTHROPIC_API_KEY="$INPUT_ANTHROPIC_API_KEY"
+          args+=(--transient --transient-model "$INPUT_TRANSIENT_MODEL")
         fi
-        # Exact version: bump it deliberately. Consumers pin this action by SHA.
+        unset INPUT_ANTHROPIC_API_KEY
         npx --yes mike-north-tools@0.1.0 "${args[@]}"

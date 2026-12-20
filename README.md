@@ -87,7 +87,7 @@ Not yet verified against a real billing account: the enterprise-level endpoint (
 
 ## skill-secrets-audit
 
-Scans `.claude/skills` for secrets and fails the job if it finds any. A thin wrapper: it runs `npx mike-north-tools@0.1.0 skill-audit` from [mike-north/tools](https://github.com/mike-north/tools), which does the work (needs Node 22.18 or later; the action sets up Node 24). The patterns come from [mazen160/secrets-patterns-db](https://github.com/mazen160/secrets-patterns-db) (`db/rules-stable.yml`). They are fetched at run time from a pinned commit and are never copied into this repo, because the database's license is unclear (CC BY / CC BY-SA, with AGPL-derived parts). Findings show the file, line and rule name, never the matched text.
+Scans `.claude/skills` for secrets and fails the job if it finds any. It is a thin wrapper: the work is done by `mike-north-tools skill-audit` from [mike-north/tools](https://github.com/mike-north/tools), run through `npx` at the exact version pinned in `action.yml`, so the same check runs locally (`npx mike-north-tools skill-audit`), in a pre-commit hook, and here. The runner needs Node 22.18 or later on `PATH`. The patterns come from [mazen160/secrets-patterns-db](https://github.com/mazen160/secrets-patterns-db) (`db/rules-stable.yml`). They are fetched at run time from a pinned commit and are never copied into this repo, because the database's license is unclear (CC BY / CC BY-SA, with AGPL-derived parts). The CLI caches them in the runner's user cache directory. Findings show the file, line and rule name, never the matched text. The step exits 1 when it finds a possible secret and 2 when it cannot run (bad input, or the patterns cannot be fetched); both fail the job.
 
 ```yaml
 on:
@@ -105,7 +105,7 @@ jobs:
 
 Inputs: `path` (`.claude/skills`), `patterns-ref` (full commit SHA of the pattern database; empty by default, which uses the commit pinned in the CLI release, so bump the pin by bumping the CLI version in `action.yml`), `min-confidence` (`high`; `medium` and `low` add noisier patterns).
 
-Optional and off by default: set `transient-check: 'true'` and pass `anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}` to have a small model (`transient-model`, default `claude-haiku-5-5`) warn about task lists, dated status and "this week" wording in `.md` files. It only warns and never fails the job. It sends the skill Markdown to the Anthropic API, so do not enable it where that is not acceptable. Do not pass the key to workflows triggered by fork PRs.
+Optional and off by default: set `transient-check: 'true'` and pass `anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}` to have a small model (`transient-model`, default `claude-haiku-5-5`) warn about task lists, dated status and "this week" wording in `.md` files. It only warns and never fails the job. Files with a possible secret are not sent. It sends the other skill Markdown to the Anthropic API, so do not enable it where that is not acceptable. Do not pass the key to workflows triggered by fork PRs.
 
 ## Development
 
